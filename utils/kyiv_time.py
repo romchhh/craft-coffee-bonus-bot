@@ -17,6 +17,22 @@ def kyiv_now_str(fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     return now_kyiv().strftime(fmt)
 
 
+def is_loyalty_quiet_hours(*, start_hour: int = 23, end_hour: int = 9) -> bool:
+    """True during night quiet window (Kyiv) — skip accrual push notifications.
+
+    Default: 23:00–08:59 inclusive of start, exclusive of end (wraps past midnight).
+    Accrual mechanics stay on; only Telegram pings are suppressed.
+    """
+    hour = now_kyiv().hour
+    start = int(start_hour) % 24
+    end = int(end_hour) % 24
+    if start == end:
+        return False
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
 def kyiv_calendar_start(days_ago: int = 0) -> str:
     """Start of a Kyiv calendar day as 'YYYY-MM-DD HH:MM:SS' (naive local Kyiv wall time).
 

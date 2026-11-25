@@ -262,7 +262,11 @@ async def _save_phone_and_finish(message: types.Message, state: FSMContext, raw_
     try:
         phone = poster.normalize_phone(raw_phone)
     except ValueError:
-        await message.answer("Некоректний номер. Спробуй ще раз.", reply_markup=get_phone_keyboard())
+        await message.answer(
+            "Некоректний номер телефону.\n"
+            "Натисни «Поділитися номером» — підходять і українські, і міжнародні номери.",
+            reply_markup=get_phone_keyboard(),
+        )
         return
     await state.update_data(phone=phone)
     await _finish_registration(message, state)

@@ -183,8 +183,11 @@ def get_client_card_keyboard(
             ],
             [InlineKeyboardButton(text="👥 Реферали", callback_data=f"client_refs:{user_id}")],
             [
-                InlineKeyboardButton(text="🎁 Подарувати", callback_data=f"client_gift:{user_id}"),
+                InlineKeyboardButton(text="✏️ Профіль", callback_data=f"client_edit:{user_id}"),
                 InlineKeyboardButton(text="📈 Кешбек %", callback_data=f"client_cashback:{user_id}"),
+            ],
+            [
+                InlineKeyboardButton(text="🎁 Подарувати", callback_data=f"client_gift:{user_id}"),
             ],
             [block_btn],
             [InlineKeyboardButton(text=back_label, callback_data="clients_back")],

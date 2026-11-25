@@ -429,6 +429,39 @@ def update_user_birthday(
     conn.commit()
 
 
+def update_user_profile(
+    user_id: int | str,
+    *,
+    display_name: str | None = None,
+    user_first_name: str | None = None,
+    user_last_name: str | None = None,
+    birthday: str | None = None,
+    set_birthday: bool = False,
+) -> None:
+    """Admin/profile edit — only updates fields that are explicitly passed."""
+    now = kyiv_now_str()
+    sets: list[str] = ["last_activity = ?"]
+    params: list = [now]
+    if display_name is not None:
+        sets.append("display_name = ?")
+        params.append(display_name.strip() or None)
+    if user_first_name is not None:
+        sets.append("user_first_name = ?")
+        params.append(user_first_name.strip() or None)
+    if user_last_name is not None:
+        sets.append("user_last_name = ?")
+        params.append(user_last_name.strip() or None)
+    if set_birthday:
+        sets.append("birthday = ?")
+        params.append(birthday)
+    params.append(user_id)
+    cursor.execute(
+        f"UPDATE users SET {', '.join(sets)} WHERE user_id = ?",
+        params,
+    )
+    conn.commit()
+
+
 def registered_poster_client_ids() -> set[int]:
     rows = cursor.execute(
         "SELECT poster_client_id FROM users WHERE registered = 1 AND poster_client_id IS NOT NULL"

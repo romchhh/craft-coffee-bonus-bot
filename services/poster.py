@@ -70,14 +70,19 @@ def call(
 
 
 def normalize_phone(raw: str) -> str:
+    """Normalize to E.164 (+…). UA shortcuts (0XX… / 80…) → +380…; other countries kept as-is."""
     digits = re.sub(r"\D", "", raw or "")
     if len(digits) == 10 and digits.startswith("0"):
         digits = "38" + digits
     if len(digits) == 11 and digits.startswith("80"):
         digits = "3" + digits
-    if not (len(digits) == 12 and digits.startswith("380")):
-        raise ValueError(f"Некоректний український номер: {raw}")
-    return "+" + digits
+    # Ukraine
+    if len(digits) == 12 and digits.startswith("380"):
+        return "+" + digits
+    # International E.164 (Telegram contact / abroad): 8–15 digits, no leading 0
+    if 8 <= len(digits) <= 15 and digits[0] != "0":
+        return "+" + digits
+    raise ValueError(f"Некоректний номер телефону: {raw}")
 
 
 def phone_digits(raw: str) -> str:

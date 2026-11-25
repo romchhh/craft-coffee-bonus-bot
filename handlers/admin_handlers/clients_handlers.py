@@ -1889,3 +1889,230 @@ async def client_cashback_set(message: types.Message, state: FSMContext):
         get_user(uid) or user, browse=browse, refresh_balance=False
     )
     await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+def _client_edit_menu_kb(uid: int):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✏️ Імʼя", callback_data=f"client_edit_first:{uid}")],
+            [InlineKeyboardButton(text="✏️ Прізвище", callback_data=f"client_edit_last:{uid}")],
+            [InlineKeyboardButton(text="🎂 Дата народження", callback_data=f"client_edit_bday:{uid}")],
+            [InlineKeyboardButton(text="◀️ До картки", callback_data=f"client_view:{uid}")],
+        ]
+    )
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("client_edit:"))
+async def client_edit_menu(callback: types.CallbackQuery, state: FSMContext):
+    from database_functions.client_db import get_user
+
+    uid = int((callback.data or "").split(":", 1)[-1])
+    user = get_user(uid)
+    if not user:
+        await callback.answer("Не знайдено", show_alert=True)
+        return
+    await state.set_state(None)
+    first = (user.get("user_first_name") or "—").strip() or "—"
+    last = (user.get("user_last_name") or "—").strip() or "—"
+    disp = (user.get("display_name") or "—").strip() or "—"
+    bday = (user.get("birthday") or "—").strip() or "—"
+    text = (
+        f"✏️ <b>Редагування профілю</b> <code>{uid}</code>\n\n"
+        f"Відображуване імʼя: <b>{_esc(disp)}</b>\n"
+        f"Імʼя: <b>{_esc(first)}</b>\n"
+        f"Прізвище: <b>{_esc(last)}</b>\n"
+        f"ДН: <code>{_esc(bday)}</code>\n\n"
+        "Обери, що змінити:"
+    )
+    try:
+        await callback.message.edit_text(
+            text, parse_mode="HTML", reply_markup=_client_edit_menu_kb(uid)
+        )
+    except Exception:
+        await callback.message.answer(
+            text, parse_mode="HTML", reply_markup=_client_edit_menu_kb(uid)
+        )
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("client_edit_first:"))
+async def client_edit_first_start(callback: types.CallbackQuery, state: FSMContext):
+    uid = int((callback.data or "").split(":", 1)[-1])
+    await state.set_state(ClientAdmin.edit_first_name)
+    await state.update_data(edit_user_id=uid)
+    await callback.message.answer(
+        f"Введи <b>імʼя</b> для <code>{uid}</code>.\nАбо «Скасувати».",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("client_edit_last:"))
+async def client_edit_last_start(callback: types.CallbackQuery, state: FSMContext):
+    uid = int((callback.data or "").split(":", 1)[-1])
+    await state.set_state(ClientAdmin.edit_last_name)
+    await state.update_data(edit_user_id=uid)
+    await callback.message.answer(
+        f"Введи <b>прізвище</b> для <code>{uid}</code>.\nАбо «Скасувати».",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("client_edit_bday:"))
+async def client_edit_bday_start(callback: types.CallbackQuery, state: FSMContext):
+    uid = int((callback.data or "").split(":", 1)[-1])
+    await state.set_state(ClientAdmin.edit_birthday)
+    await state.update_data(edit_user_id=uid)
+    await callback.message.answer(
+        f"Введи <b>дату народження</b> для <code>{uid}</code>.\n"
+        "Формат: <code>ДД.ММ.РРРР</code> або <code>РРРР-ММ-ДД</code>\n"
+        "«−» — очистити ДН.\nАбо «Скасувати».",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+def _parse_admin_birthday(raw: str) -> str | None:
+    """Return YYYY-MM-DD or None to clear. Raises ValueError on bad input."""
+    s = (raw or "").strip()
+    if s in {"-", "−", "очистити", "null", "none"}:
+        return None
+    from datetime import datetime
+
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    raise ValueError("bad date")
+
+
+async def _sync_profile_to_poster(user: dict) -> None:
+    cid = user.get("poster_client_id")
+    if not cid:
+        return
+    from services import poster
+
+    first = (user.get("user_first_name") or "").strip()
+    last = (user.get("user_last_name") or "").strip()
+    disp = (user.get("display_name") or "").strip()
+    name = disp or " ".join(x for x in [first, last] if x) or None
+    fields: dict = {}
+    if name:
+        fields["client_name"] = name
+    bday = (user.get("birthday") or "").strip()
+    if bday and bday not in {"0000-00-00"}:
+        fields["birthday"] = bday
+    if fields:
+        await asyncio.to_thread(poster.update_client, int(cid), **fields)
+
+
+@router.message(IsAdmin(), ClientAdmin.edit_first_name, F.text, ~F.text.in_(ADMIN_MENU_TEXTS))
+async def client_edit_first_save(message: types.Message, state: FSMContext):
+    from database_functions.client_db import get_user, update_user_profile
+
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    browse = data.get("clients_browse")
+    if raw.lower() in {"скасувати", "cancel", "/cancel"}:
+        await state.set_state(None)
+        await message.answer("Скасовано.")
+        return
+    uid = int(data.get("edit_user_id") or 0)
+    user = get_user(uid)
+    if not user:
+        await state.set_state(None)
+        await message.answer("Клієнта не знайдено.")
+        return
+    first = raw[:80]
+    last = (user.get("user_last_name") or "").strip()
+    display = " ".join(x for x in [first, last] if x) or first
+    update_user_profile(uid, display_name=display, user_first_name=first)
+    user = get_user(uid) or user
+    try:
+        await _sync_profile_to_poster(user)
+    except Exception as exc:
+        log.warning("poster profile sync user=%s: %s", uid, exc)
+    await state.set_state(None)
+    if browse is not None:
+        await state.update_data(clients_browse=browse)
+    await message.answer(f"✅ Імʼя: <b>{_esc(first)}</b>", parse_mode="HTML")
+    text, kb = await _build_client_card(user, browse=browse, refresh_balance=False)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.message(IsAdmin(), ClientAdmin.edit_last_name, F.text, ~F.text.in_(ADMIN_MENU_TEXTS))
+async def client_edit_last_save(message: types.Message, state: FSMContext):
+    from database_functions.client_db import get_user, update_user_profile
+
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    browse = data.get("clients_browse")
+    if raw.lower() in {"скасувати", "cancel", "/cancel"}:
+        await state.set_state(None)
+        await message.answer("Скасовано.")
+        return
+    uid = int(data.get("edit_user_id") or 0)
+    user = get_user(uid)
+    if not user:
+        await state.set_state(None)
+        await message.answer("Клієнта не знайдено.")
+        return
+    last = raw[:80]
+    first = (user.get("user_first_name") or "").strip()
+    display = " ".join(x for x in [first, last] if x) or last
+    update_user_profile(uid, display_name=display, user_last_name=last)
+    user = get_user(uid) or user
+    try:
+        await _sync_profile_to_poster(user)
+    except Exception as exc:
+        log.warning("poster profile sync user=%s: %s", uid, exc)
+    await state.set_state(None)
+    if browse is not None:
+        await state.update_data(clients_browse=browse)
+    await message.answer(f"✅ Прізвище: <b>{_esc(last)}</b>", parse_mode="HTML")
+    text, kb = await _build_client_card(user, browse=browse, refresh_balance=False)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.message(IsAdmin(), ClientAdmin.edit_birthday, F.text, ~F.text.in_(ADMIN_MENU_TEXTS))
+async def client_edit_bday_save(message: types.Message, state: FSMContext):
+    from database_functions.client_db import get_user, update_user_profile
+
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    browse = data.get("clients_browse")
+    if raw.lower() in {"скасувати", "cancel", "/cancel"}:
+        await state.set_state(None)
+        await message.answer("Скасовано.")
+        return
+    uid = int(data.get("edit_user_id") or 0)
+    user = get_user(uid)
+    if not user:
+        await state.set_state(None)
+        await message.answer("Клієнта не знайдено.")
+        return
+    try:
+        bday = _parse_admin_birthday(raw)
+    except ValueError:
+        await message.answer(
+            "Некоректна дата. Приклад: <code>15.03.1995</code> або <code>1995-03-15</code>",
+            parse_mode="HTML",
+        )
+        return
+    update_user_profile(uid, birthday=bday, set_birthday=True)
+    user = get_user(uid) or user
+    try:
+        await _sync_profile_to_poster(user)
+    except Exception as exc:
+        log.warning("poster birthday sync user=%s: %s", uid, exc)
+    await state.set_state(None)
+    if browse is not None:
+        await state.update_data(clients_browse=browse)
+    shown = bday or "очищено"
+    await message.answer(f"✅ ДН: <code>{_esc(shown)}</code>", parse_mode="HTML")
+    text, kb = await _build_client_card(user, browse=browse, refresh_balance=False)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)

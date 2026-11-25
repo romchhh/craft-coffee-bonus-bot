@@ -295,21 +295,32 @@ async def process_due_referral_grants(bot=None) -> dict[str, Any]:
         if result.get("status") == "ok":
             report["granted"].append(result)
             if bot is not None and float(result.get("amount_uah") or 0) > 0:
-                try:
-                    from Content.texts import get_referral_bonus_notification
-                    from keyboards.client_keyboards import get_open_card_inline
+                from utils.kyiv_time import is_loyalty_quiet_hours
 
-                    await bot.send_message(
-                        int(result["referrer_user_id"]),
-                        get_referral_bonus_notification(
-                            result.get("friend_name") or "Друг",
-                            float(result["amount_uah"]),
-                        ),
-                        parse_mode="HTML",
-                        reply_markup=get_open_card_inline(),
+                # Midnight grants are the main night-time noise — skip push in quiet hours
+                # (credit already on balance). Daytime grants still notify.
+                if is_loyalty_quiet_hours():
+                    log.info(
+                        "quiet hours: skip referral grant notify referrer=%s amount=%s",
+                        result.get("referrer_user_id"),
+                        result.get("amount_uah"),
                     )
-                except Exception as exc:
-                    log.info("referral grant notify failed: %s", exc)
+                else:
+                    try:
+                        from Content.texts import get_referral_bonus_notification
+                        from keyboards.client_keyboards import get_open_card_inline
+
+                        await bot.send_message(
+                            int(result["referrer_user_id"]),
+                            get_referral_bonus_notification(
+                                result.get("friend_name") or "Друг",
+                                float(result["amount_uah"]),
+                            ),
+                            parse_mode="HTML",
+                            reply_markup=get_open_card_inline(),
+                        )
+                    except Exception as exc:
+                        log.info("referral grant notify failed: %s", exc)
         elif result.get("status") == "error":
             report["errors"].append(result)
     return report

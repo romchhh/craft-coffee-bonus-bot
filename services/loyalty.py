@@ -161,17 +161,25 @@ async def process_closed_transaction(transaction_id: str | int, bot=None) -> dic
             closed_at=closed_at,
         )
         if ref_result.get("status") == "owner_review" and bot is not None:
-            try:
-                friend = html.escape(str(ref_result.get("friend_name") or "Друг"))
-                await bot.send_message(
-                    int(ref_result["referrer_user_id"]),
-                    "⏳ <b>Винагорода на перевірці</b>\n\n"
-                    f"Запрошення друга <b>{friend}</b> "
-                    "отримано. Нарахування після перевірки адміністратора.",
-                    parse_mode="HTML",
+            from utils.kyiv_time import is_loyalty_quiet_hours
+
+            if is_loyalty_quiet_hours():
+                log.info(
+                    "quiet hours: skip referral review notify referrer=%s",
+                    ref_result.get("referrer_user_id"),
                 )
-            except Exception as exc:
-                log.info("referral review notify failed: %s", exc)
+            else:
+                try:
+                    friend = html.escape(str(ref_result.get("friend_name") or "Друг"))
+                    await bot.send_message(
+                        int(ref_result["referrer_user_id"]),
+                        "⏳ <b>Винагорода на перевірці</b>\n\n"
+                        f"Запрошення друга <b>{friend}</b> "
+                        "отримано. Нарахування після перевірки адміністратора.",
+                        parse_mode="HTML",
+                    )
+                except Exception as exc:
+                    log.info("referral review notify failed: %s", exc)
     except Exception as exc:
         log.warning("referral on purchase failed user=%s: %s", user["user_id"], exc)
 
@@ -235,43 +243,53 @@ async def process_closed_transaction(transaction_id: str | int, bot=None) -> dic
         return {"status": "error", "reason": "bonus_failed"}
 
     if bot is not None:
-        try:
-            await _send_thanks(
-                bot,
-                telegram_id=int(user["user_id"]),
-                name=user.get("display_name") or user.get("user_first_name") or "",
-                payed_sum_uah=payed_sum_uah,
-                bonus_uah=bonus_uah,
-                percent=percent,
-                balance_uah=balance_uah,
-            )
-        except Exception as exc:
-            log.warning("telegram notify failed user=%s: %s", user["user_id"], exc)
-        for ev in quest_events:
-            if not ev.get("completed"):
-                continue
-            reward = float(ev.get("reward_uah") or 0)
-            title = ev.get("title") or "Квест"
-            if ev.get("symbolic") and reward <= 0:
-                text = f"🏅 <b>{title}</b>\n\nВідзнаку додано в розділ «Квести»."
-            elif reward > 0:
-                text = (
-                    f"🎯 <b>{title}</b>\n\n"
-                    f"Нараховано <b>+{reward:g}</b>."
-                )
-            else:
-                continue
-            try:
-                from keyboards.client_keyboards import get_open_card_inline
+        from utils.kyiv_time import is_loyalty_quiet_hours
 
-                await bot.send_message(
-                    int(user["user_id"]),
-                    text,
-                    parse_mode="HTML",
-                    reply_markup=get_open_card_inline(),
+        quiet = is_loyalty_quiet_hours()
+        if quiet:
+            log.info(
+                "quiet hours: skip cashback/quest notify user=%s bonus=%s",
+                user["user_id"],
+                bonus_uah,
+            )
+        else:
+            try:
+                await _send_thanks(
+                    bot,
+                    telegram_id=int(user["user_id"]),
+                    name=user.get("display_name") or user.get("user_first_name") or "",
+                    payed_sum_uah=payed_sum_uah,
+                    bonus_uah=bonus_uah,
+                    percent=percent,
+                    balance_uah=balance_uah,
                 )
             except Exception as exc:
-                log.info("quest notify failed: %s", exc)
+                log.warning("telegram notify failed user=%s: %s", user["user_id"], exc)
+            for ev in quest_events:
+                if not ev.get("completed"):
+                    continue
+                reward = float(ev.get("reward_uah") or 0)
+                title = ev.get("title") or "Квест"
+                if ev.get("symbolic") and reward <= 0:
+                    text = f"🏅 <b>{title}</b>\n\nВідзнаку додано в розділ «Квести»."
+                elif reward > 0:
+                    text = (
+                        f"🎯 <b>{title}</b>\n\n"
+                        f"Нараховано <b>+{reward:g}</b>."
+                    )
+                else:
+                    continue
+                try:
+                    from keyboards.client_keyboards import get_open_card_inline
+
+                    await bot.send_message(
+                        int(user["user_id"]),
+                        text,
+                        parse_mode="HTML",
+                        reply_markup=get_open_card_inline(),
+                    )
+                except Exception as exc:
+                    log.info("quest notify failed: %s", exc)
 
     return {
         "status": "ok",

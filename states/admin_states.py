@@ -57,3 +57,6 @@ class ClientAdmin(StatesGroup):
     gift_amount = State()
     cashback_percent = State()
     filter_product = State()
+    edit_first_name = State()
+    edit_last_name = State()
+    edit_birthday = State()

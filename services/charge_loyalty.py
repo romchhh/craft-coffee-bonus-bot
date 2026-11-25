@@ -286,15 +286,20 @@ async def process_daily_bonus_expiry(bot=None) -> dict:
                 except Exception:
                     pass
                 if bot is not None:
-                    try:
-                        await bot.send_message(
-                            uid,
-                            "⏳ Крафтики на балансі згоріли: минуло "
-                            f"{BONUS_EXPIRE_DAYS} днів без нових нарахувань.\n"
-                            "Завітай до Крафт Кава — нові покупки знову поповнять баланс ☕",
-                        )
-                    except Exception as exc:
-                        log.info("bonus burn notify failed user=%s: %s", uid, exc)
+                    from utils.kyiv_time import is_loyalty_quiet_hours
+
+                    if is_loyalty_quiet_hours():
+                        log.info("quiet hours: skip burn notify user=%s", uid)
+                    else:
+                        try:
+                            await bot.send_message(
+                                uid,
+                                "⏳ Крафтики на балансі згоріли: минуло "
+                                f"{BONUS_EXPIRE_DAYS} днів без нових нарахувань.\n"
+                                "Завітай до Крафт Кава — нові покупки знову поповнять баланс ☕",
+                            )
+                        except Exception as exc:
+                            log.info("bonus burn notify failed user=%s: %s", uid, exc)
                 continue
 
             if after_row.get("bonus_burned_at") or after_row.get("bonus_expire_reminded_at"):
@@ -318,18 +323,23 @@ async def process_daily_bonus_expiry(bot=None) -> dict:
             mark_bonus_expire_reminded(uid)
             report["reminded"] += 1
             if bot is not None:
-                expire = anchor.date() + timedelta(days=BONUS_EXPIRE_DAYS)
-                try:
-                    await bot.send_message(
-                        uid,
-                        "⚠️ Нагадування про Крафтики\n\n"
-                        f"Якщо протягом <b>{BONUS_EXPIRE_DAYS}</b> днів не буде нових нарахувань, "
-                        f"баланс (~{bal:g}) згорить <b>{expire.strftime('%d.%m.%Y')}</b>.\n"
-                        "Зроби покупку в Крафт Кава, щоб зберегти бонуси ☕",
-                        parse_mode="HTML",
-                    )
-                except Exception as exc:
-                    log.info("bonus remind notify failed user=%s: %s", uid, exc)
+                from utils.kyiv_time import is_loyalty_quiet_hours
+
+                if is_loyalty_quiet_hours():
+                    log.info("quiet hours: skip expire remind user=%s", uid)
+                else:
+                    expire = anchor.date() + timedelta(days=BONUS_EXPIRE_DAYS)
+                    try:
+                        await bot.send_message(
+                            uid,
+                            "⚠️ Нагадування про Крафтики\n\n"
+                            f"Якщо протягом <b>{BONUS_EXPIRE_DAYS}</b> днів не буде нових нарахувань, "
+                            f"баланс (~{bal:g}) згорить <b>{expire.strftime('%d.%m.%Y')}</b>.\n"
+                            "Зроби покупку в Крафт Кава, щоб зберегти бонуси ☕",
+                            parse_mode="HTML",
+                        )
+                    except Exception as exc:
+                        log.info("bonus remind notify failed user=%s: %s", uid, exc)
         except Exception as exc:
             log.warning("bonus expiry user=%s: %s", uid, exc)
             report["errors"].append(f"{uid}: {exc}")
