@@ -106,9 +106,18 @@ def _send_apns(push_token: str) -> bool:
         return False
 
 
-def sync_apple_wallet(user: dict, *, bonus: float | None = None) -> dict[str, Any]:
-    """Bump pass update tag and notify registered devices."""
-    report: dict[str, Any] = {"pushed": 0, "tokens": 0, "debounced": 0}
+def sync_apple_wallet(
+    user: dict,
+    *,
+    bonus: float | None = None,
+    push: bool = True,
+) -> dict[str, Any]:
+    """Bump pass update tag; optionally APNs-notify registered devices.
+
+    push=False still stores the new balance so Wallet refreshes on next open,
+    but skips Lock Screen «Баланс Крафтиків» alerts (night quiet hours).
+    """
+    report: dict[str, Any] = {"pushed": 0, "tokens": 0, "debounced": 0, "push_skipped": False}
     if not apple_wallet.is_configured():
         return report
     serial = wdb.serial_for_user(user)
@@ -116,6 +125,9 @@ def sync_apple_wallet(user: dict, *, bonus: float | None = None) -> dict[str, An
     if bonus is not None:
         wdb.set_pass_bonus(serial, float(bonus))
     wdb.bump_pass_updated(serial)
+    if not push:
+        report["push_skipped"] = True
+        return report
     tokens = wdb.push_tokens_for_serial(serial)
     report["tokens"] = len(tokens)
     for token in tokens:
@@ -126,18 +138,47 @@ def sync_apple_wallet(user: dict, *, bonus: float | None = None) -> dict[str, An
     return report
 
 
-def sync_wallets_for_user(user_id: int, *, bonus: float | None = None) -> dict[str, Any]:
-    """Refresh Google object + notify Apple Wallet devices for this client."""
+def sync_wallets_for_user(
+    user_id: int,
+    *,
+    bonus: float | None = None,
+    push: bool | None = None,
+) -> dict[str, Any]:
+    """Refresh Google object + optionally notify Apple Wallet devices.
+
+    During Kyiv quiet hours (default 23:00–09:00) APNs push is skipped so
+    Lock Screen «Баланс Крафтиків» does not wake people; balance is still saved.
+    """
     user = get_user(user_id)
     if not user or not user.get("registered"):
         return {"status": "skip", "reason": "no_user"}
     bal = float(bonus) if bonus is not None else _current_bonus(user)
+    if push is None:
+        try:
+            from utils.kyiv_time import is_loyalty_quiet_hours
+
+            push = not is_loyalty_quiet_hours()
+        except Exception:
+            push = True
     sync_google_wallet(user, bal)
-    apple_report = sync_apple_wallet(user, bonus=bal)
-    return {"status": "ok", "bonus": bal, "apple": apple_report}
+    apple_report = sync_apple_wallet(user, bonus=bal, push=bool(push))
+    if not push:
+        log.info(
+            "quiet hours: wallet balance saved user=%s bonus=%s (no APNs)",
+            user_id,
+            bal,
+        )
+    return {"status": "ok", "bonus": bal, "apple": apple_report, "push": bool(push)}
 
 
-async def sync_wallets_for_user_async(user_id: int, *, bonus: float | None = None) -> dict[str, Any]:
+async def sync_wallets_for_user_async(
+    user_id: int,
+    *,
+    bonus: float | None = None,
+    push: bool | None = None,
+) -> dict[str, Any]:
     import asyncio
 
-    return await asyncio.to_thread(sync_wallets_for_user, user_id, bonus=bonus)
+    return await asyncio.to_thread(
+        sync_wallets_for_user, user_id, bonus=bonus, push=push
+    )

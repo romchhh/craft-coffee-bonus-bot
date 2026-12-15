@@ -1845,6 +1845,7 @@ async def client_cashback_set(message: types.Message, state: FSMContext):
         await message.answer("Клієнта не знайдено.", reply_markup=get_clients_hub_keyboard())
         return
 
+    charge_note = ""
     if raw.lower() in {"скинути", "reset", "0", "0.0"}:
         set_personal_cashback_percent(uid, None)
         note = "скинуто"
@@ -1864,6 +1865,18 @@ async def client_cashback_set(message: types.Message, state: FSMContext):
         else:
             set_personal_cashback_percent(uid, pct_val)
             note = f"встановлено {pct_val:g}%"
+            # Підтягнути Заряд до порогу цього % (інакше в мініапі лишається «До 2%»)
+            try:
+                from services.charge_loyalty import bump_charges_to_percent
+
+                bumped = await asyncio.to_thread(bump_charges_to_percent, uid, pct_val)
+                if bumped.get("bumped"):
+                    charge_note = (
+                        f"\nЗаряд підтягнуто до <b>{bumped['charge_points']:g}</b> "
+                        f"(рівень {bumped['loyalty_tier']}%)."
+                    )
+            except Exception as exc:
+                log.warning("bump charges after personal cashback user=%s: %s", uid, exc)
 
     # Audit in ledger (zero amount, factual admin action)
     row = ldb.create_pending(
@@ -1882,7 +1895,7 @@ async def client_cashback_set(message: types.Message, state: FSMContext):
     if browse is not None:
         await state.update_data(clients_browse=browse)
     await message.answer(
-        f"✅ Персональний кешбек {note} для <code>{uid}</code>.",
+        f"✅ Персональний кешбек {note} для <code>{uid}</code>.{charge_note}",
         parse_mode="HTML",
     )
     text, kb = await _build_client_card(

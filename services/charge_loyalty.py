@@ -54,6 +54,31 @@ def get_cashback_percent_for_user(telegram_user_id: int) -> float:
     return tier_pct
 
 
+def bump_charges_to_percent(telegram_user_id: int, percent: float) -> dict:
+    """When admin gifts N% cashback — raise Charge to the tier threshold for that %.
+
+    Never lowers existing progress. Returns {charge_points, loyalty_tier, bumped}.
+    """
+    init_loyalty_for_user(telegram_user_id)
+    target_tier = int(max(MIN_TIER, min(MAX_TIER, round(float(percent)))))
+    need = float(charges_to_reach(target_tier))
+    row = get_loyalty_row(telegram_user_id) or {}
+    current = float(row.get("charge_points") or 0)
+    if current + 1e-9 >= need:
+        return {
+            "charge_points": current,
+            "loyalty_tier": tier_from_charges(current),
+            "bumped": False,
+        }
+    save_loyalty_row(
+        telegram_user_id,
+        charge_points=need,
+        loyalty_tier=target_tier,
+        protected_tier=max(int(row.get("protected_tier") or MIN_TIER), target_tier),
+    )
+    return {"charge_points": need, "loyalty_tier": target_tier, "bumped": True}
+
+
 def parse_purchase_datetime(raw: str | None) -> datetime | None:
     if not raw:
         return None
@@ -196,22 +221,27 @@ def on_purchase_closed(
 def build_loyalty_ui(telegram_user_id: int, bonus_uah: float) -> dict:
     init_loyalty_for_user(telegram_user_id)
     apply_idle_penalties(telegram_user_id)
-    row = get_loyalty_row(telegram_user_id) or {}
-
-    charge = float(row.get("charge_points") or 0)
-    tier = tier_from_charges(charge)
-    if int(row.get("loyalty_tier") or 0) != tier:
-        save_loyalty_row(telegram_user_id, loyalty_tier=tier)
     from database_functions.client_db import get_user
 
-    tier_pct = tier_to_percent(tier)
-    percent = get_cashback_percent_for_user(telegram_user_id)
     user_row = get_user(telegram_user_id) or {}
     personal_pct = user_row.get("personal_cashback_percent")
     try:
         personal_pct = float(personal_pct) if personal_pct is not None else None
     except (TypeError, ValueError):
         personal_pct = None
+    # Перс. кешбек від адміна має тягнути Заряд до відповідного рівня
+    if personal_pct is not None and personal_pct > 0:
+        bump_charges_to_percent(telegram_user_id, personal_pct)
+
+    row = get_loyalty_row(telegram_user_id) or {}
+
+    charge = float(row.get("charge_points") or 0)
+    tier = tier_from_charges(charge)
+    if int(row.get("loyalty_tier") or 0) != tier:
+        save_loyalty_row(telegram_user_id, loyalty_tier=tier)
+
+    tier_pct = tier_to_percent(tier)
+    percent = get_cashback_percent_for_user(telegram_user_id)
     next_tier = min(tier + 1, MAX_TIER)
     next_percent = tier_to_percent(next_tier) if tier < MAX_TIER else percent
     goal = float(charges_to_reach(next_tier)) if tier < MAX_TIER else float(charges_to_reach(MAX_TIER))

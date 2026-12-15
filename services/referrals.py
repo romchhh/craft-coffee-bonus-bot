@@ -24,7 +24,6 @@ from database_functions.client_db import (
 )
 from database_functions.settings_db import get_referral_bonus_uah
 from services import poster
-from services.poster_client_cache import invalidate_client
 from utils.kyiv_time import KYIV_TZ, kyiv_now_str, now_kyiv
 
 log = logging.getLogger(__name__)
@@ -343,12 +342,102 @@ def approve_owner_review(referral_id: int) -> dict[str, Any]:
     }
 
 
+def _claw_unused_referral_reward(
+    ref: dict,
+    *,
+    reason: str,
+    op_prefix: str,
+) -> dict[str, Any]:
+    """Debit only unused lot remainder, never below Poster balance (no negatives).
+
+    Product rule: once a friend made the qualifying purchase and reward was spent
+    by the referrer, we do not push the referrer into minus. Unsubscribe/mailing
+    never calls this — only refund/expire paths do.
+    """
+    from database_functions import bonus_ledger_db as ldb
+    from services.bonus_ops import apply_bonus_delta
+
+    friend_id = int(ref["friend_user_id"])
+    referrer = get_user(ref["referrer_user_id"])
+    if not referrer or not referrer.get("poster_client_id"):
+        return {"clawed_uah": 0.0, "status": "skip", "reason": "no_referrer"}
+
+    ledger = ldb.get_by_op_key(f"referral:friend:{friend_id}")
+    remaining = (
+        ldb.get_lot_remaining_for_ledger(int(ledger["id"]))
+        if ledger
+        else float(ref.get("amount_uah") or 0)
+    )
+    remaining = round(float(remaining or 0), 2)
+    if remaining <= 0:
+        if ledger:
+            ldb.close_lot_for_ledger(int(ledger["id"]))
+        return {"clawed_uah": 0.0, "status": "ok", "reason": "already_spent"}
+
+    cid = int(referrer["poster_client_id"])
+    try:
+        bal = float(poster.get_client_bonus_uah(cid) or 0)
+    except Exception as exc:
+        log.warning("referral claw balance read failed friend=%s: %s", friend_id, exc)
+        return {"clawed_uah": 0.0, "status": "error", "error": str(exc)}
+
+    claw = round(min(remaining, max(0.0, bal)), 2)
+    if claw <= 0:
+        if ledger:
+            ldb.close_lot_for_ledger(int(ledger["id"]))
+        return {
+            "clawed_uah": 0.0,
+            "status": "ok",
+            "reason": "balance_already_zero",
+            "remaining_lot": remaining,
+        }
+
+    result = apply_bonus_delta(
+        op_key=f"{op_prefix}:friend:{friend_id}",
+        amount_uah=-claw,
+        reason=reason,
+        user_id=int(referrer["user_id"]),
+        poster_client_id=cid,
+        title=ldb.REASON_TITLES_UK.get(reason, reason),
+        ref_type="referral_friend",
+        ref_id=str(friend_id),
+        meta={"lot_remaining": remaining, "clawed": claw, "balance_before": bal},
+    )
+    if result.get("status") != "ok":
+        return {
+            "clawed_uah": 0.0,
+            "status": "error",
+            "error": result.get("error") or "fail",
+        }
+    if ledger:
+        ldb.close_lot_for_ledger(int(ledger["id"]))
+    try:
+        from services.wallet_sync import sync_wallets_for_user
+
+        sync_wallets_for_user(
+            int(referrer["user_id"]), bonus=result.get("balance_after")
+        )
+    except Exception:
+        pass
+    return {
+        "clawed_uah": claw,
+        "status": "ok",
+        "balance_after": result.get("balance_after"),
+        "lot_remaining_before": remaining,
+    }
+
+
 def reverse_referral_for_tx(
     transaction_id: str,
     *,
     payed_sum_uah: float | None = None,
 ) -> list[dict]:
-    """Claw back reward if the qualifying receipt no longer meets conditions."""
+    """Claw back unused reward if the qualifying receipt no longer meets conditions.
+
+    Never debits more than lot remainder or live Poster balance (avoids minus).
+    """
+    from database_functions import bonus_ledger_db as ldb
+
     results = []
     for ref in rdb.list_by_qualifying_tx(str(transaction_id)):
         if ref["status"] not in (
@@ -364,20 +453,20 @@ def reverse_referral_for_tx(
             continue
 
         clawed = 0.0
+        claw_meta: dict[str, Any] = {}
         if ref["status"] == rdb.STATUS_PAID:
-            amount = float(ref.get("amount_uah") or 0)
-            referrer = get_user(ref["referrer_user_id"])
-            if amount > 0 and referrer and referrer.get("poster_client_id"):
-                try:
-                    poster.change_client_bonus(int(referrer["poster_client_id"]), -amount)
-                    invalidate_client(int(referrer["poster_client_id"]))
-                    clawed = amount
-                except Exception as exc:
-                    log.warning(
-                        "referral clawback failed friend=%s: %s",
-                        ref["friend_user_id"],
-                        exc,
-                    )
+            claw_meta = _claw_unused_referral_reward(
+                ref,
+                reason=ldb.REASON_REFERRAL_REVERSE,
+                op_prefix="referral_reverse",
+            )
+            clawed = float(claw_meta.get("clawed_uah") or 0)
+            if claw_meta.get("status") == "error":
+                log.warning(
+                    "referral clawback failed friend=%s: %s",
+                    ref["friend_user_id"],
+                    claw_meta.get("error"),
+                )
 
         clear_referral_bonus_paid(int(ref["friend_user_id"]))
         rdb.update_referral(
@@ -396,6 +485,7 @@ def reverse_referral_for_tx(
                 "friend_user_id": ref["friend_user_id"],
                 "status": "reversed",
                 "clawed_uah": clawed,
+                **{k: v for k, v in claw_meta.items() if k not in {"clawed_uah", "status"}},
             }
         )
     return results
@@ -426,53 +516,27 @@ def expire_stale_bound() -> int:
 
 
 def expire_paid_referral_rewards() -> dict[str, Any]:
-    """Claw back only the unused remainder of each expired referral lot."""
+    """Claw back only the unused remainder of each expired referral lot (never below 0)."""
     from database_functions import bonus_ledger_db as ldb
-    from services.bonus_ops import apply_bonus_delta
 
     now_str = now_kyiv().strftime("%Y-%m-%d %H:%M:%S")
     report: dict[str, Any] = {"checked": 0, "expired": [], "errors": []}
     for ref in rdb.list_paid_expired(now_str):
         report["checked"] += 1
         friend_id = int(ref["friend_user_id"])
-        referrer = get_user(ref["referrer_user_id"])
-        clawed = 0.0
-        ledger = ldb.get_by_op_key(f"referral:friend:{friend_id}")
-        remaining = (
-            ldb.get_lot_remaining_for_ledger(int(ledger["id"]))
-            if ledger
-            else float(ref.get("amount_uah") or 0)
+        claw_meta = _claw_unused_referral_reward(
+            ref,
+            reason=ldb.REASON_REFERRAL_EXPIRE,
+            op_prefix="referral_expire",
         )
-        remaining = round(float(remaining or 0), 2)
-        if remaining > 0 and referrer and referrer.get("poster_client_id"):
-            result = apply_bonus_delta(
-                op_key=f"referral_expire:friend:{friend_id}",
-                amount_uah=-remaining,
-                reason=ldb.REASON_REFERRAL_EXPIRE,
-                user_id=int(referrer["user_id"]),
-                poster_client_id=int(referrer["poster_client_id"]),
-                title=ldb.REASON_TITLES_UK[ldb.REASON_REFERRAL_EXPIRE],
-                ref_type="referral_friend",
-                ref_id=str(friend_id),
+        if claw_meta.get("status") == "error":
+            report["errors"].append(
+                {
+                    "friend_user_id": friend_id,
+                    "error": claw_meta.get("error") or "fail",
+                }
             )
-            if result.get("status") != "ok":
-                report["errors"].append(
-                    {"friend_user_id": friend_id, "error": result.get("error") or "fail"}
-                )
-                continue
-            clawed = remaining
-            if ledger:
-                ldb.close_lot_for_ledger(int(ledger["id"]))
-            try:
-                from services.wallet_sync import sync_wallets_for_user
-
-                sync_wallets_for_user(
-                    int(referrer["user_id"]), bonus=result.get("balance_after")
-                )
-            except Exception:
-                pass
-        elif ledger:
-            ldb.close_lot_for_ledger(int(ledger["id"]))
+            continue
         rdb.update_referral(
             friend_id,
             status=rdb.STATUS_EXPIRED,
@@ -482,7 +546,8 @@ def expire_paid_referral_rewards() -> dict[str, Any]:
             {
                 "friend_user_id": friend_id,
                 "referrer_user_id": int(ref["referrer_user_id"]),
-                "clawed_uah": clawed,
+                "clawed_uah": float(claw_meta.get("clawed_uah") or 0),
+                "reason": claw_meta.get("reason"),
             }
         )
     return report
