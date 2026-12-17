@@ -360,6 +360,54 @@ def get_referrer_for_friend(friend_user_id: int) -> dict | None:
     return dict(row) if row else None
 
 
+def _burn_stats_by_user() -> dict[int, dict[str, Any]]:
+    """Posted burn/expire/reverse debits from bonus_ledger → {user_id: stats}."""
+    from database_functions.bonus_ledger_db import (
+        REASON_BURN_90D,
+        REASON_REFERRAL_EXPIRE,
+        REASON_REFERRAL_REVERSE,
+        REASON_TITLES_UK,
+        STATUS_POSTED,
+    )
+
+    burn_reasons = (REASON_REFERRAL_EXPIRE, REASON_REFERRAL_REVERSE, REASON_BURN_90D)
+    placeholders = ",".join("?" * len(burn_reasons))
+    try:
+        rows = _conn().execute(
+            f"""
+            SELECT
+                user_id,
+                reason,
+                COALESCE(NULLIF(TRIM(title), ''), '') AS title,
+                SUM(-amount_uah) AS burned_uah
+            FROM bonus_ledger
+            WHERE status = ?
+              AND amount_uah < 0
+              AND user_id IS NOT NULL
+              AND reason IN ({placeholders})
+            GROUP BY user_id, reason, COALESCE(NULLIF(TRIM(title), ''), '')
+            """,
+            (STATUS_POSTED, *burn_reasons),
+        ).fetchall()
+    except Exception:
+        return {}
+
+    by_uid: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        uid = int(r["user_id"])
+        amt = round(float(r["burned_uah"] or 0), 2)
+        if amt <= 0:
+            continue
+        reason = str(r["reason"] or "")
+        title = (r["title"] or "").strip() or REASON_TITLES_UK.get(reason, reason)
+        slot = by_uid.setdefault(uid, {"burned_uah": 0.0, "reasons": []})
+        slot["burned_uah"] = round(float(slot["burned_uah"]) + amt, 2)
+        label = f"{title} (−{amt:g})"
+        if label not in slot["reasons"]:
+            slot["reasons"].append(label)
+    return by_uid
+
+
 def iter_clients_stats_for_export() -> list[dict[str, Any]]:
     """All registered clients with spend / bonus / referral / venue stats (local DB)."""
     age_expr = """
@@ -448,11 +496,15 @@ def iter_clients_stats_for_export() -> list[dict[str, Any]]:
         ORDER BY COALESCE(u.join_date, '') DESC, u.user_id DESC
         """
     ).fetchall()
+    burns = _burn_stats_by_user()
     today = date.today()
     out: list[dict[str, Any]] = []
     for r in rows:
         d = dict(r)
         if d.get("age") is None:
             d["age"] = _age_years(d.get("birthday"), today)
+        burn = burns.get(int(d["user_id"]), {})
+        d["burned_uah"] = float(burn.get("burned_uah") or 0)
+        d["burn_reasons"] = "; ".join(burn.get("reasons") or [])
         out.append(d)
     return out

@@ -33,6 +33,32 @@ def _remember_balance(user_id: int | None, balance: float | None) -> None:
         pass
 
 
+def _repair_negative_balance(
+    poster_client_id: int,
+    bal: float | None,
+    *,
+    op_key: str,
+) -> float | None:
+    """If Poster balance is below 0, credit back to zero. Returns new balance."""
+    if bal is None or bal >= -0.005:
+        return bal
+    try:
+        repair = _round2(-bal)
+        poster.change_client_bonus(int(poster_client_id), repair)
+        invalidate_client(int(poster_client_id))
+        fixed = _read_balance(int(poster_client_id))
+        log.warning(
+            "bonus_ops repaired negative balance op=%s repair=+%s after=%s",
+            op_key,
+            repair,
+            fixed,
+        )
+        return fixed if fixed is not None else 0.0
+    except Exception as exc:
+        log.exception("bonus_ops negative repair failed op=%s: %s", op_key, exc)
+        return bal
+
+
 def apply_bonus_delta(
     *,
     op_key: str,
@@ -80,6 +106,8 @@ def apply_bonus_delta(
             "balance_after": row.get("balance_after"),
         }
 
+    # Fresh read right before any debit (avoids stale cache / multi-expire races).
+    invalidate_client(int(poster_client_id))
     bal_before = _read_balance(int(poster_client_id))
     # Resume after crash: Poster may already have applied the delta
     if row.get("status") == ldb.STATUS_SUBMITTED and bal_before is not None:
@@ -87,6 +115,9 @@ def apply_bonus_delta(
         if abs(bal_before - expected) <= 0.02 or (
             amount > 0 and bal_before + 1e-9 >= expected - 0.02
         ):
+            bal_before = _repair_negative_balance(
+                int(poster_client_id), bal_before, op_key=op_key
+            )
             ldb.mark_posted(ledger_id, balance_after=bal_before)
             _remember_balance(user_id, bal_before)
             if create_lot and amount > 0 and user_id and not _lot_exists(ledger_id):
@@ -105,6 +136,48 @@ def apply_bonus_delta(
                 "balance_after": bal_before,
             }
 
+    # Hard floor: never push Poster bonus below 0 (referral expire / burns / gifts).
+    floored = False
+    requested_amount = amount
+    if amount < 0:
+        if bal_before is None:
+            ldb.mark_failed(ledger_id, "balance_unreadable_for_debit")
+            return {
+                "status": "error",
+                "ledger_id": ledger_id,
+                "amount_uah": amount,
+                "error": "balance_unreadable_for_debit",
+            }
+        available = _round2(max(0.0, float(bal_before)))
+        if available <= 0.005:
+            ldb.set_amount(ledger_id, 0.0)
+            ldb.mark_posted(ledger_id, balance_after=bal_before)
+            _remember_balance(user_id, bal_before)
+            log.info(
+                "bonus_ops floor skip debit op=%s requested=%s bal=%s",
+                op_key,
+                requested_amount,
+                bal_before,
+            )
+            return {
+                "status": "ok",
+                "ledger_id": ledger_id,
+                "amount_uah": 0.0,
+                "floored": True,
+                "balance_after": bal_before,
+            }
+        if abs(amount) > available + 1e-9:
+            amount = _round2(-available)
+            floored = True
+            ldb.set_amount(ledger_id, amount)
+            log.info(
+                "bonus_ops floor clamp op=%s requested=%s applied=%s bal=%s",
+                op_key,
+                requested_amount,
+                amount,
+                bal_before,
+            )
+
     ldb.mark_submitted(ledger_id, balance_before=bal_before)
     try:
         poster.change_client_bonus(int(poster_client_id), amount)
@@ -119,7 +192,13 @@ def apply_bonus_delta(
             "error": str(exc),
         }
 
-    bal_after = _read_balance(int(poster_client_id))
+    bal_after_raw = _read_balance(int(poster_client_id))
+    if bal_after_raw is not None and bal_after_raw < -0.005:
+        floored = True
+    bal_after = _repair_negative_balance(
+        int(poster_client_id), bal_after_raw, op_key=op_key
+    )
+
     ldb.mark_posted(ledger_id, balance_after=bal_after)
     _remember_balance(user_id, bal_after if bal_after is not None else (
         _round2(bal_before + amount) if bal_before is not None else None
@@ -142,6 +221,7 @@ def apply_bonus_delta(
         "status": "ok",
         "ledger_id": ledger_id,
         "amount_uah": amount,
+        "floored": floored,
         "balance_after": bal_after,
     }
 

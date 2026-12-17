@@ -177,6 +177,26 @@ def mark_submitted(ledger_id: int, *, balance_before: float | None) -> None:
     conn.commit()
 
 
+def set_amount(ledger_id: int, amount_uah: float) -> None:
+    """Update ledger amount before Poster call (e.g. floor debit to available balance)."""
+    now = kyiv_now_str()
+    cursor.execute(
+        """
+        UPDATE bonus_ledger
+        SET amount_uah = ?, updated_at = ?
+        WHERE id = ? AND status IN (?, ?)
+        """,
+        (
+            round(float(amount_uah), 2),
+            now,
+            int(ledger_id),
+            STATUS_PENDING,
+            STATUS_SUBMITTED,
+        ),
+    )
+    conn.commit()
+
+
 def mark_posted(
     ledger_id: int,
     *,

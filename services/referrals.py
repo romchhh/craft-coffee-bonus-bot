@@ -376,7 +376,17 @@ def _claw_unused_referral_reward(
 
     cid = int(referrer["poster_client_id"])
     try:
+        from services.bonus_ops import _repair_negative_balance
+        from services.poster_client_cache import invalidate_client
+
+        invalidate_client(cid)
         bal = float(poster.get_client_bonus_uah(cid) or 0)
+        # Heal accounts already driven below 0 by older expire/reverse bugs.
+        if bal < -0.005:
+            fixed = _repair_negative_balance(
+                cid, bal, op_key=f"repair_neg:{op_prefix}:friend:{friend_id}"
+            )
+            bal = float(fixed if fixed is not None else 0)
     except Exception as exc:
         log.warning("referral claw balance read failed friend=%s: %s", friend_id, exc)
         return {"clawed_uah": 0.0, "status": "error", "error": str(exc)}
@@ -409,6 +419,8 @@ def _claw_unused_referral_reward(
             "status": "error",
             "error": result.get("error") or "fail",
         }
+    # Actual debit may be floored to available balance (never below 0).
+    clawed = abs(round(float(result.get("amount_uah") or 0), 2))
     if ledger:
         ldb.close_lot_for_ledger(int(ledger["id"]))
     try:
@@ -420,8 +432,9 @@ def _claw_unused_referral_reward(
     except Exception:
         pass
     return {
-        "clawed_uah": claw,
+        "clawed_uah": clawed,
         "status": "ok",
+        "floored": bool(result.get("floored")),
         "balance_after": result.get("balance_after"),
         "lot_remaining_before": remaining,
     }
