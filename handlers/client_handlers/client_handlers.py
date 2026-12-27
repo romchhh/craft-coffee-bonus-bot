@@ -557,7 +557,7 @@ async def about(message: types.Message):
     )
 
 
-@router.message(F.text == "🎯 Квести")
+@router.message(F.text == "🎯 Квести", ~IsAdmin())
 async def quests_menu(message: types.Message):
     await _ensure_user(message)
     if not is_registered(message.from_user.id):

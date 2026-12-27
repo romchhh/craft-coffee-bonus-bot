@@ -938,7 +938,7 @@ def _quests_admin_payload() -> tuple[str, InlineKeyboardMarkup]:
     return text, kb
 
 
-@router.message(IsAdmin(), F.text == "🎯 Квести")
+@router.message(IsAdmin(), F.text.in_({"🛠 Конструктор", "🎯 Квести"}))
 async def quests_admin_menu(message: types.Message, state: FSMContext):
     await state.clear()
     text, kb = _quests_admin_payload()
