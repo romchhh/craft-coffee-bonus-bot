@@ -3,57 +3,89 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Квести — конструктор</title>
+  <title>Конструктор квестів</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/admin-quests.css?v=5">
+  <link rel="stylesheet" href="/static/admin-quests.css?v=8">
 </head>
 <body>
-  <header class="top">
-    <div>
-      <p class="eyebrow">Kraft Loyalty</p>
-      <h1>Конструктор квестів</h1>
-    </div>
-    <div class="top-actions">
-      <button type="button" class="secondary" id="btn-dash">Дашборд</button>
-      <button type="button" id="btn-new">Новий квест</button>
-    </div>
-  </header>
-  <section id="dash" class="dash"></section>
-  <main class="layout">
-    <aside>
-      <input id="search" type="search" placeholder="Пошук за назвою або ID">
-      <div class="filters">
-        <select id="filter-status">
-          <option value="">Усі статуси</option>
-          <option value="draft">Чернетка</option>
-          <option value="testing">Тестування</option>
-          <option value="pending_approval">Очікує погодження</option>
-          <option value="scheduled">Запланований</option>
-          <option value="active">Активний</option>
-          <option value="paused">Призупинений</option>
-          <option value="limit_exhausted">Ліміт вичерпано</option>
-          <option value="ended">Завершений</option>
-          <option value="archived">Архівний</option>
-        </select>
-        <select id="filter-cat">
-          <option value="">Усі типи</option>
-          <option value="quest">Квести</option>
-          <option value="promo">Товарні акції</option>
-          <option value="personal">Персональні</option>
-        </select>
-        <select id="filter-spot"><option value="">Усі кавʼярні</option></select>
-        <input id="filter-date" type="date" title="Створено з дати">
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <img class="brand-logo" src="/static/assets/brand-logo.png" alt="Крафт Кава" width="112" height="36" decoding="async">
+        <div>
+          <p class="eyebrow">Адмінка</p>
+          <h1>Конструктор квестів</h1>
+        </div>
       </div>
-      <div id="quest-list"></div>
-      <h2 class="aside-title">Шаблони</h2>
-      <div id="template-list"></div>
-    </aside>
-    <section id="editor" class="editor">
-      <p class="muted">Обери квест або створи новий. Чернетки зберігаються автоматично.</p>
-    </section>
-  </main>
-  <script src="/static/admin-quests.js?v=5"></script>
+      <div class="top-actions">
+        <button type="button" class="secondary" id="btn-dash">Огляд</button>
+        <button type="button" id="btn-new">Новий</button>
+      </div>
+    </header>
+
+    <section id="dash" class="dash hidden"></section>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div>
+            <h2>Квести</h2>
+            <p class="muted" id="list-count">Завантаження…</p>
+          </div>
+          <button type="button" class="secondary" id="btn-filters" aria-expanded="false">Фільтри</button>
+        </div>
+        <input id="search" type="search" placeholder="Пошук за назвою або ID" autocomplete="off">
+        <div class="quick-filters" id="quick-status">
+          <button type="button" class="chip on" data-status="">Усі</button>
+          <button type="button" class="chip" data-status="active">Активні</button>
+          <button type="button" class="chip" data-status="draft">Чернетки</button>
+          <button type="button" class="chip" data-status="paused">Пауза</button>
+          <button type="button" class="chip" data-status="ended">Завершені</button>
+        </div>
+        <div class="filters" id="filters">
+          <select id="filter-status">
+            <option value="">Усі статуси</option>
+            <option value="draft">Чернетка</option>
+            <option value="testing">Тестування</option>
+            <option value="pending_approval">Очікує погодження</option>
+            <option value="scheduled">Запланований</option>
+            <option value="active">Активний</option>
+            <option value="paused">Призупинений</option>
+            <option value="limit_exhausted">Ліміт вичерпано</option>
+            <option value="ended">Завершений</option>
+            <option value="archived">Архівний</option>
+          </select>
+          <select id="filter-cat">
+            <option value="">Усі типи</option>
+            <option value="quest">Квести</option>
+            <option value="promo">Товарні акції</option>
+            <option value="personal">Персональні</option>
+          </select>
+          <select id="filter-spot"><option value="">Усі кавʼярні</option></select>
+          <label class="filter-date-label">Створено з
+            <input id="filter-date" type="date" title="Створено з дати">
+          </label>
+          <button type="button" class="secondary" id="btn-reset-filters">Скинути фільтри</button>
+        </div>
+        <div id="quest-list" class="quest-list"></div>
+        <details class="templates">
+          <summary>Шаблони</summary>
+          <div id="template-list"></div>
+        </details>
+      </aside>
+
+      <section id="editor" class="editor">
+        <div class="empty-state">
+          <p>Обери квест зі списку або створи новий.</p>
+          <p class="muted">Чернетки зберігаються автоматично.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script src="/static/admin-quests.js?v=8"></script>
 </body>
 </html>

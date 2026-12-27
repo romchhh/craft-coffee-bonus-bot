@@ -11,6 +11,9 @@
     lastSave: null,
     dash: null,
     showDash: true,
+    dirty: false,
+    saveNote: "",
+    focusTitle: false,
   };
   const STEPS = ["Загальне", "Умови", "Винагорода", "Ліміти", "Графік", "Аудиторія", "Сумісність", "Сповіщення", "Перегляд"];
   const STATUS = {
@@ -106,7 +109,7 @@
   function isLive() { return LIVE.has(state.current && state.current.status); }
   function canOwner() { return !!(state.boot && state.boot.can_publish); }
   function canFinance() { return !!(state.boot && state.boot.can_finance); }
-  function field(label, html, hint) { return `<label>${label}</label>${html}${hint ? `<p class="hint">${hint}</p>` : ""}`; }
+  function field(label, html, hint) { return `<div class="field"><label>${label}</label>${html}${hint ? `<p class="hint">${hint}</p>` : ""}</div>`; }
   function ids(raw) { return String(raw || "").split(/[,\s]+/).map((x) => x.trim()).filter(Boolean); }
   function num(v) { return v === "" || v == null ? null : Number(v); }
   function toLocal(v) {
@@ -153,27 +156,87 @@
     const p = (state.catalog.spots || []).find((x) => String(x.spot_id) === String(id));
     return p ? p.name : id;
   }
+  function toast(text, kind) {
+    const el = document.getElementById("toast");
+    if (!el || !text) return;
+    el.textContent = text;
+    el.className = `toast ${kind || ""}`.trim();
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.add("hidden"), 2800);
+  }
+  function markDirty() {
+    state.dirty = true;
+    const el = document.getElementById("save-status");
+    if (el) {
+      el.textContent = "Є незбережені зміни";
+      el.className = "save-status dirty";
+    }
+  }
+  function setSaveStatus(text, kind) {
+    state.saveNote = text || "";
+    const el = document.getElementById("save-status");
+    if (el) {
+      el.textContent = text || "";
+      el.className = `save-status ${kind || ""}`.trim();
+    }
+  }
+  function captureEditorUi() {
+    return {
+      y: window.scrollY,
+      searches: [...document.querySelectorAll("#editor [data-search]")].map((el) => el.value),
+    };
+  }
+  function restoreEditorUi(snap) {
+    if (!snap) return;
+    document.querySelectorAll("#editor [data-search]").forEach((el, i) => {
+      if (snap.searches[i]) {
+        el.value = snap.searches[i];
+        el.dispatchEvent(new Event("input"));
+      }
+    });
+    window.scrollTo(0, snap.y || 0);
+  }
   function chips(kind, values, locked) {
     const labels = { product_ids: productName, category_ids: catName, spot_ids: spotName, mod_ids: (x) => x };
     const fn = labels[kind] || ((x) => x);
-    return `<div class="chips">${(values || []).map((id) => `<button type="button" class="chip on" data-rm="${esc(kind)}" data-id="${esc(id)}" ${locked ? "disabled" : ""}>${esc(fn(id))} ×</button>`).join("") || `<span class="muted">Не обрано</span>`}</div>`;
+    return `<div class="chips">${(values || []).map((id) => `<button type="button" class="chip on" data-rm="${esc(kind)}" data-id="${esc(id)}" ${locked ? "disabled" : ""}>${esc(fn(id))} ×</button>`).join("") || `<span class="muted">Ще нічого не обрано</span>`}</div>`;
   }
-  function picker(kind, locked) {
+  function catalogButtons(kind, items, selected) {
+    const picked = new Set((selected || []).map(String));
+    if (!items.length) return `<span class="muted">Нічого не знайдено</span>`;
+    return items.map((item) => {
+      const id = item.id;
+      const on = picked.has(String(id));
+      return `<button type="button" class="${on ? "on" : ""}" data-add="${kind}" data-id="${esc(id)}">${esc(item.label)}${on ? " · додано" : ""}</button>`;
+    }).join("");
+  }
+  function productItems(query, selected) {
+    const q = String(query || "").toLowerCase();
+    return (state.catalog.products || [])
+      .filter((p) => !q || `${p.product_id} ${p.name || ""}`.toLowerCase().includes(q))
+      .slice(0, 60)
+      .map((p) => ({ id: p.product_id, label: `${p.product_id} · ${p.name || "Без назви"}` }));
+  }
+  function picker(kind, locked, selected) {
     if (locked) return "";
     if (kind === "product_ids") {
-      return `<input data-search="${kind}" placeholder="Пошук товару за назвою або ID">
-        <div class="catalog-scroll catalog">${(state.catalog.products || []).slice(0, 80).map((p) =>
-          `<button type="button" data-add="${kind}" data-id="${esc(p.product_id)}">${esc(p.product_id)} · ${esc(p.name || "")}</button>`).join("") || `<span class="muted">Каталог Poster зараз недоступний</span>`}</div>
+      const items = productItems("", selected);
+      return `<p class="picker-label">Товари</p>
+        <input data-search="${kind}" placeholder="Пошук товару за назвою або ID">
+        <div class="catalog-scroll catalog catalog-list">${(state.catalog.products || []).length ? catalogButtons(kind, items, selected) : `<span class="muted">Каталог Poster зараз недоступний</span>`}</div>
         ${field("ID товарів вручну", `<input data-manual="${kind}" placeholder="12, 45">`)}`;
     }
     if (kind === "category_ids") {
-      return `<div class="catalog">${(state.catalog.categories || []).map((p) =>
-        `<button type="button" data-add="${kind}" data-id="${esc(p.category_id)}">${esc(p.name || p.category_id)}</button>`).join("")}</div>`;
+      const items = (state.catalog.categories || []).map((p) => ({ id: p.category_id, label: p.name || String(p.category_id) }));
+      return `<p class="picker-label">Категорії</p>
+        <input data-search="${kind}" placeholder="Пошук категорії">
+        <div class="catalog-scroll catalog catalog-list">${catalogButtons(kind, items, selected)}</div>`;
     }
     if (kind === "spot_ids") {
-      return `<div class="catalog">${(state.catalog.spots || []).map((p) =>
-        `<button type="button" data-add="${kind}" data-id="${esc(p.spot_id)}">${esc(p.name || p.spot_id)}</button>`).join("")}</div>
-        <p class="hint">Порожній список = усі кавʼярні.</p>`;
+      const items = (state.catalog.spots || []).map((p) => ({ id: p.spot_id, label: p.name || String(p.spot_id) }));
+      return `<p class="picker-label">Кавʼярні</p>
+        <div class="catalog-scroll catalog catalog-list">${catalogButtons(kind, items, selected)}</div>
+        <p class="hint">Порожній список означає всі кавʼярні.</p>`;
     }
     return field("ID модифікацій / розмірів", `<input data-manual="${kind}" placeholder="через кому">`);
   }
@@ -189,9 +252,9 @@
         mods.push({ id, name: `${p.name || p.product_id}: ${m.modificator_name || m.name || id}` });
       });
     });
-    const buttons = mods.slice(0, 80).map((m) =>
-      `<button type="button" data-add="mod_ids" data-id="${esc(m.id)}">${esc(m.name)}</button>`).join("");
-    return `${buttons ? `<div class="catalog-scroll catalog">${buttons}</div>` : ""}
+    const items = mods.slice(0, 80).map((m) => ({ id: m.id, label: m.name }));
+    return `<p class="picker-label">Розміри / модифікації</p>
+      ${items.length ? `<div class="catalog-scroll catalog catalog-list">${catalogButtons("mod_ids", items, leaf.mod_ids)}</div>` : `<p class="hint">Спочатку обери напої, тоді зʼявляться розміри.</p>`}
       ${field("ID модифікацій / розмірів", `<input data-manual="mod_ids" placeholder="через кому">`)}`;
   }
 
@@ -219,16 +282,19 @@
     const suspicions = (state.boot.suspicions || []).slice(0, 8);
     const rank = (d.quests || []).slice(0, 5);
     box.innerHTML = `
-      <h2>Головна</h2>
+      <div class="dash-head">
+        <h2>Огляд</h2>
+        <span class="badge">${canOwner() ? "Власник" : "Адмін"}</span>
+      </div>
       <div class="dash-grid">
-        <div class="stat"><span class="muted">Активні</span><strong>${by.active || 0}</strong></div>
-        <div class="stat"><span class="muted">Заплановані</span><strong>${by.scheduled || 0}</strong></div>
-        <div class="stat"><span class="muted">Чернетки</span><strong>${(by.draft || 0) + (by.testing || 0) + (by.pending_approval || 0)}</strong></div>
-        <div class="stat"><span class="muted">Виконання</span><strong>${completions}</strong></div>
-        <div class="stat"><span class="muted">Витрачено Крафтиків</span><strong>${issued}</strong></div>
-        <div class="stat"><span class="muted">Оборот чеків</span><strong>${esc(d.unique_receipts_turnover_count ?? "—")}</strong></div>
-        <div class="stat"><span class="muted">Нараховано всього</span><strong>${esc(d.kraftyky_issued_total ?? "—")}</strong></div>
-        <div class="stat"><span class="muted">Роль</span><strong>${canOwner() ? "Власник" : "Адмін"}</strong></div>
+        <div class="stat"><span>Активні</span><strong>${by.active || 0}</strong></div>
+        <div class="stat"><span>Заплановані</span><strong>${by.scheduled || 0}</strong></div>
+        <div class="stat"><span>Чернетки</span><strong>${(by.draft || 0) + (by.testing || 0) + (by.pending_approval || 0)}</strong></div>
+        <div class="stat"><span>Виконання</span><strong>${completions}</strong></div>
+        <div class="stat"><span>Витрачено Крафтиків</span><strong>${issued}</strong></div>
+        <div class="stat"><span>Оборот чеків</span><strong>${esc(d.unique_receipts_turnover_count ?? "—")}</strong></div>
+        <div class="stat"><span>Нараховано всього</span><strong>${esc(d.kraftyky_issued_total ?? "—")}</strong></div>
+        <div class="stat"><span>Усього квестів</span><strong>${quests.length}</strong></div>
       </div>
       ${rank.length ? `<p class="hint">Рейтинг: ${rank.map((x) => `${esc(x.title)} (${esc(x.conversion)})`).join(" · ")}</p>` : ""}
       ${suspicions.length ? `<p class="warn">Підозри на ручну перевірку: ${suspicions.length}. ${suspicions.map((s) => `#${esc(s.id)} ${esc(s.reason || s.kind || "")}`).join("; ")}</p>` : `<p class="muted">Підозрілих операцій немає.</p>`}
@@ -260,6 +326,11 @@
       }
       return true;
     });
+    const countEl = document.getElementById("list-count");
+    if (countEl) countEl.textContent = `${list.length} з ${(state.boot.quests || []).length}`;
+    document.querySelectorAll("#quick-status [data-status]").forEach((btn) => {
+      btn.classList.toggle("on", (btn.dataset.status || "") === st);
+    });
     document.getElementById("quest-list").innerHTML = list.map((x) => {
       const budget = (x.config || {}).budget_uah;
       return `<div class="qitem ${state.current && state.current.id === x.id ? "active" : ""}" data-id="${x.id}">
@@ -271,11 +342,11 @@
           <span class="badge">${esc(x.budget_spent || 0)}${budget ? " / " + esc(budget) : ""} Крафтиків</span>
         </div>
       </div>`;
-    }).join("") || `<p class="muted">Немає квестів</p>`;
+    }).join("") || `<div class="empty"><p>Немає квестів за цими фільтрами</p><p class="muted">Скинь пошук або створи новий.</p></div>`;
     document.querySelectorAll(".qitem").forEach((el) => { el.onclick = () => openQuest(Number(el.dataset.id)); });
     const tpls = state.boot.templates || [];
     document.getElementById("template-list").innerHTML = tpls.map((t) =>
-      `<div class="tpl" data-tid="${t.id}"><strong>${esc(t.name)}</strong>${t.builtin ? ` <span class="muted">шаблон ТЗ</span>` : ""}</div>`).join("") || `<p class="muted">Немає шаблонів</p>`;
+      `<div class="tpl" data-tid="${t.id}"><strong>${esc(t.name)}</strong>${t.builtin ? `<span class="muted">Шаблон ТЗ</span>` : ""}</div>`).join("") || `<p class="muted">Немає шаблонів</p>`;
     document.querySelectorAll(".tpl").forEach((el) => { el.onclick = () => createFromTemplate(Number(el.dataset.tid)); });
   }
 
@@ -290,12 +361,14 @@
     state.stats = null;
     state.audit = [];
     state.lastSave = null;
+    state.dirty = false;
+    state.saveNote = "";
     localStorage.setItem("kraft_quest_id", String(id));
     document.body.classList.add("editing");
     renderList();
     renderEditor();
-    if (window.matchMedia("(max-width: 980px)").matches) {
-      document.getElementById("editor").scrollIntoView({ behavior: "smooth", block: "start" });
+    if (window.matchMedia("(max-width: 899px)").matches) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
@@ -324,16 +397,16 @@
         <option value="cash" ${leaf.sum_mode !== "full" ? "selected" : ""}>Грошова оплата</option>
         <option value="full" ${leaf.sum_mode === "full" ? "selected" : ""}>Повна сума чека</option>
       </select>`) : ""}
-      ${showProducts && type !== "combo" ? `${chips("product_ids", leaf.product_ids, locked)}${picker("product_ids", locked)}
-        ${chips("category_ids", leaf.category_ids, locked)}${picker("category_ids", locked)}` : ""}
+      ${showProducts && type !== "combo" ? `${chips("product_ids", leaf.product_ids, locked)}${picker("product_ids", locked, leaf.product_ids)}
+        ${chips("category_ids", leaf.category_ids, locked)}${picker("category_ids", locked, leaf.category_ids)}` : ""}
       ${type === "drink_size" ? `${chips("mod_ids", leaf.mod_ids, locked)}${modPicker(leaf, locked)}
         <p class="hint">Обери розмір із модифікацій Poster або введи ID вручну.</p>` : ""}
       ${type === "combo" ? groups.map((g, i) => `<div class="window-card" data-combo="${i}">
         <strong>Група ${i + 1}</strong>
-        ${chips("product_ids", g.product_ids, locked)}${picker("product_ids", locked)}
-        ${chips("category_ids", g.category_ids, locked)}${picker("category_ids", locked)}
+        ${chips("product_ids", g.product_ids, locked)}${picker("product_ids", locked, g.product_ids)}
+        ${chips("category_ids", g.category_ids, locked)}${picker("category_ids", locked, g.category_ids)}
       </div>`).join("") + (locked ? "" : `<button type="button" class="secondary" data-add-combo>Додати групу комбо</button>`) : ""}
-      ${showSpots || type === "specific_spots" ? `${chips("spot_ids", leaf.spot_ids, locked)}${picker("spot_ids", locked)}` : ""}
+      ${showSpots || type === "specific_spots" ? `${chips("spot_ids", leaf.spot_ids, locked)}${picker("spot_ids", locked, leaf.spot_ids)}` : ""}
     </div>`;
   }
 
@@ -404,9 +477,10 @@
     if (t === "birthday_month") return field("Місяць", `<input data-f="value" type="number" min="1" max="12" value="${esc(leaf.value || 1)}" ${locked ? "disabled" : ""}>`);
     if (t === "registered_from" || t === "registered_to") return field("Дата", `<input data-f="value" type="date" value="${esc(String(leaf.value || leaf.date || "").slice(0, 10))}" ${locked ? "disabled" : ""}>`);
     if (t === "visited_spot" || t === "not_visited_spot") {
-      return `${chips("spot_ids", leaf.spot_ids || (leaf.value ? [leaf.value] : []), locked)}${picker("spot_ids", locked)}`;
+      const spots = leaf.spot_ids || (leaf.value ? [leaf.value] : []);
+      return `${chips("spot_ids", spots, locked)}${picker("spot_ids", locked, spots)}`;
     }
-    if (t === "bought_product") return `${chips("product_ids", leaf.product_ids || [], locked)}${picker("product_ids", locked)}`;
+    if (t === "bought_product") return `${chips("product_ids", leaf.product_ids || [], locked)}${picker("product_ids", locked, leaf.product_ids)}`;
     if (t === "quest_completed") return field("ID квесту", `<input data-f="quest_id" value="${esc(leaf.quest_id || leaf.value || "")}" ${locked ? "disabled" : ""}>`);
     if (t === "manual_ids") return field("Telegram ID клієнтів", `<input data-f="user_ids" value="${esc((leaf.user_ids || []).join(","))}" ${locked ? "disabled" : ""}>`);
     if (t === "last_purchase_before_days" || t === "last_purchase_after_days") {
@@ -469,11 +543,12 @@
     return `${name}: ${leafNumber(node)}`;
   }
 
-  function renderEditor() {
+  function renderEditor(opts = {}) {
     const q = state.current;
     const ed = document.getElementById("editor");
+    const snap = opts.keepUi ? captureEditorUi() : null;
     if (!q) {
-      ed.innerHTML = `<p class="muted">Обери квест або створи новий. Чернетки зберігаються автоматично.</p>`;
+      ed.innerHTML = `<div class="empty-state"><p>Обери квест зі списку або створи новий.</p><p class="muted">Чернетки зберігаються автоматично.</p></div>`;
       return;
     }
     const c = cfg();
@@ -496,8 +571,8 @@
         ${field("Тип", `<select data-k="category" ${locked ? "disabled" : ""}><option value="quest">Квест</option><option value="promo">Товарна акція</option><option value="personal">Персональна</option></select>`)}
         ${field("Участь", `<select data-k="participation_mode" ${locked ? "disabled" : ""}><option value="auto">Автоматична</option><option value="manual">Ручна активація клієнтом</option></select>`)}
         ${field("Внутрішня примітка", `<textarea data-k="internal_note">${esc(c.internal_note || "")}</textarea>`, "Клієнт примітку не бачить")}
-        ${field("Правила", `<textarea data-k="rules_text" data-orig="${esc(c.rules_text || "")}">${esc(c.rules_text || "")}</textarea>`, "Текст формується з умов. Редагування тексту не змінює механіку; якщо немає слова «Крафтики», публікацію буде зупинено.")}
         <label class="check"><input type="checkbox" id="rules-auto" ${c.rules_manual ? "" : "checked"}> Оновлювати правила автоматично</label>
+        ${field("Правила", `<textarea data-k="rules_text" data-orig="${esc(c.rules_text || "")}">${esc(c.rules_text || "")}</textarea>`, "Текст формується з умов. Редагування тексту не змінює механіку; якщо немає слова «Крафтики», публікацію буде зупинено.")}
       `;
     } else if (state.step === 1) {
       body = `<p class="hint">Приклад ТЗ: (лате АБО капучино) І десерт І мінімальна сума — через вкладену групу.</p>
@@ -507,9 +582,11 @@
       const d = c.discounts || {};
       body = `
         ${field("Тип", `<select id="rew-type" ${locked && !owner ? "disabled" : ""}><option value="fixed" ${r.type !== "percent" ? "selected" : ""}>Фіксована</option><option value="percent" ${r.type === "percent" ? "selected" : ""}>Відсоток</option></select>`)}
-        ${field("Кількість Крафтиків", `<input id="rew-amt" type="number" value="${esc(r.amount ?? 10)}" ${locked && !owner ? "disabled" : ""}>`)}
-        ${field("Відсоток", `<input id="rew-pct" type="number" value="${esc(r.percent ?? 5)}" ${locked && !owner ? "disabled" : ""}>`)}
-        ${field("База відсотка", `<select id="rew-scope" ${locked && !owner ? "disabled" : ""}><option value="matching" ${r.percent_scope !== "receipt" ? "selected" : ""}>Відповідні товари</option><option value="receipt" ${r.percent_scope === "receipt" ? "selected" : ""}>Увесь чек</option></select>`)}
+        <div id="rew-fixed">${field("Кількість Крафтиків", `<input id="rew-amt" type="number" value="${esc(r.amount ?? 10)}" ${locked && !owner ? "disabled" : ""}>`)}</div>
+        <div id="rew-percent">
+          ${field("Відсоток", `<input id="rew-pct" type="number" value="${esc(r.percent ?? 5)}" ${locked && !owner ? "disabled" : ""}>`)}
+          ${field("База відсотка", `<select id="rew-scope" ${locked && !owner ? "disabled" : ""}><option value="matching" ${r.percent_scope !== "receipt" ? "selected" : ""}>Відповідні товари</option><option value="receipt" ${r.percent_scope === "receipt" ? "selected" : ""}>Увесь чек</option></select>`)}
+        </div>
         ${field("Сума для грошових умов", `<select data-k="sum_mode" ${locked ? "disabled" : ""}><option value="cash" ${c.sum_mode !== "full" ? "selected" : ""}>Грошова оплата без Крафтиків</option><option value="full" ${c.sum_mode === "full" ? "selected" : ""}>Повна сума чека</option></select>`)}
         <label class="check"><input type="checkbox" id="disc-promo" ${d.allow_promo_items !== false ? "checked" : ""} ${locked ? "disabled" : ""}> Враховувати акційні товари</label>
         ${field("Дозволені типи знижок", `<input id="disc-types" value="${esc((d.allowed_types || []).join(", "))}" placeholder="порожньо = усі, або military, promo" ${locked ? "disabled" : ""}>`, "Можна дозволити або заборонити військову знижку.")}
@@ -522,14 +599,14 @@
           <option value="daily">Щоденний</option><option value="weekly">Щотижневий</option>
           <option value="monthly">Щомісячний</option><option value="capped">Встановлений ліміт</option>
         </select>`)}
-        ${field("Ліміт виконань клієнтом (для «встановлений»)", `<input data-k="repeat_cap" type="number" value="${esc(c.repeat_cap || 1)}" ${locked ? "disabled" : ""}>`)}
+        <div id="repeat-cap-wrap">${field("Ліміт виконань клієнтом", `<input data-k="repeat_cap" type="number" value="${esc(c.repeat_cap || 1)}" ${locked ? "disabled" : ""}>`)}</div>
         ${field("Режим одиниць", `<select data-k="unit_mode" ${locked ? "disabled" : ""}><option value="once_per_receipt">Раз за чек</option><option value="per_unit_or_cycle">За одиницю / цикл</option></select>`)}
         <label class="check"><input type="checkbox" id="carry" ${c.carry_progress !== false ? "checked" : ""} ${locked ? "disabled" : ""}> Зберігати залишок прогресу в багаторазових квестах</label>
         <label class="check"><input type="checkbox" id="period-carry" ${c.period_progress_carry !== false ? "checked" : ""} ${locked ? "disabled" : ""}> Переносити незавершений прогрес на новий період</label>
         ${field("Бюджет Крафтиків", `<input data-k="budget_uah" type="number" value="${c.budget_uah ?? ""}" ${locked && !owner ? "disabled" : ""}>`)}
         ${field("Ліміт виконань усім", `<input data-k="global_completions_limit" type="number" value="${c.global_completions_limit ?? ""}" ${locked && !owner ? "disabled" : ""}>`)}
         ${field("Макс. Крафтиків клієнту", `<input data-k="per_user_reward_cap" type="number" value="${c.per_user_reward_cap ?? ""}" ${locked ? "disabled" : ""}>`)}
-        <div class="row">
+        <div class="row row-4">
           ${field("Ліміт на день", `<input id="pl-day" type="number" value="${esc(pl.day || "")}" ${locked ? "disabled" : ""}>`)}
           ${field("Ліміт на тиждень", `<input id="pl-week" type="number" value="${esc(pl.week || pl.weekly || "")}" ${locked ? "disabled" : ""}>`)}
           ${field("Ліміт на місяць", `<input id="pl-month" type="number" value="${esc(pl.month || pl.monthly || "")}" ${locked ? "disabled" : ""}>`)}
@@ -585,6 +662,7 @@
         ${field("Збережений сегмент", `<select id="aud-seg"><option value="">Застосувати сегмент</option>${segs.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>`)}
         ${audLocked ? "" : `<button type="button" class="secondary" id="btn-save-seg">Зберегти поточні фільтри як сегмент</button>`}
         <p class="hint">Перед запуском покажемо кількість і список клієнтів без телефонів. Невідомий вік/стать не вгадуємо.</p>
+        <button type="button" class="secondary" id="btn-aud-preview">Порахувати аудиторію</button>
         <div id="aud-preview"></div>
       `;
     } else if (state.step === 6) {
@@ -644,7 +722,7 @@
       </tr>`).join("") || `<tr><td colspan="5" class="muted">Учасників ще немає</td></tr>`}</tbody></table></div>
       <div id="part-card" class="muted"></div>` : ""}
       ${canFinance() ? `<button type="button" class="secondary" id="btn-csv">Експорт CSV</button>` : `<p class="muted">Фінансова аналітика доступна власникам і уповноваженим адмінам.</p>`}
-      <h2>Привʼязати чек / коригування</h2>
+      <h2 class="section-title">Привʼязати чек / коригування</h2>
       <div class="row">
         ${field("ID чека Poster", `<input id="bind-tx">`)}
         ${field("Клієнт Telegram ID", `<input id="bind-uid">`)}
@@ -656,45 +734,99 @@
       </div>
       ${field("Причина (обовʼязково)", `<input id="adj-reason">`)}
       <button type="button" class="secondary" id="btn-adj">Застосувати коригування</button>
-      <h2>Журнал змін</h2>
+      <h2 class="section-title">Журнал змін</h2>
       <button type="button" class="secondary" id="btn-audit">Показати історію</button>
       <div id="audit-box">${(state.audit || []).map((a) => `<p class="muted">${esc(a.created_at)} · ${esc(a.action)} · ${esc(a.actor_user_id || "")} ${esc(a.reason || "")}</p>`).join("")}</div>
     `;
     }
 
     ed.innerHTML = `
-      <button type="button" class="secondary back-list" id="btn-back-list">До списку</button>
-      <div class="steps">${STEPS.map((s, i) => `<button type="button" class="${i === state.step ? "on" : ""}" data-step="${i}">${i + 1}. ${s}</button>`).join("")}</div>
-      <p class="muted">${esc(q.public_id)} · ${esc(STATUS[q.status] || q.status)} · v${esc(q.version || 1)} · автор ${esc(q.author_user_id || "—")}</p>
+      <div class="editor-head">
+        <button type="button" class="secondary back-list" id="btn-back-list">До списку</button>
+        <div class="steps">${STEPS.map((s, i) => `<button type="button" class="${i === state.step ? "on" : ""}" data-step="${i}" aria-label="${esc(s)}"><span class="step-num">${i + 1}</span><span class="step-name">${esc(s)}</span></button>`).join("")}</div>
+        <div class="step-progress" aria-hidden="true"><span style="width:${((state.step + 1) / STEPS.length) * 100}%"></span></div>
+        <p class="step-caption">Крок ${state.step + 1} з ${STEPS.length}: ${esc(STEPS[state.step])}</p>
+        <div class="editor-meta">
+          <span class="badge">${esc(q.public_id)}</span>
+          <span class="badge ${esc(q.status)}">${esc(STATUS[q.status] || q.status)}</span>
+          <span class="badge">v${esc(q.version || 1)}</span>
+          <span class="save-status ${state.dirty ? "dirty" : (state.saveNote ? "ok" : "")}" id="save-status">${esc(state.dirty ? "Є незбережені зміни" : (state.saveNote || "Чернетка зберігається автоматично"))}</span>
+        </div>
+      </div>
       ${liveNote}
       ${body}
       <div class="step-nav">
-        <button type="button" class="secondary" id="btn-prev">Назад</button>
-        <button type="button" id="btn-next">${state.step === STEPS.length - 1 ? "Зберегти і перевірити" : "Далі"}</button>
+        <button type="button" class="secondary" id="btn-prev" ${state.step === 0 ? "disabled" : ""}>Назад</button>
+        <button type="button" id="btn-next">${state.step === STEPS.length - 1 ? "Перевірити" : "Далі"}</button>
       </div>
-      <div class="actions">
-        <button type="button" id="btn-save">Зберегти</button>
-        <button type="button" class="secondary" id="btn-dup">Дублювати</button>
-        <button type="button" class="secondary" id="btn-tpl">Зберегти як шаблон</button>
-        <button type="button" class="secondary" id="btn-test">Тест</button>
-        <button type="button" class="secondary" id="btn-submit">На погодження</button>
-        ${q.status === "draft" ? `<button type="button" class="secondary" id="btn-del">Видалити чернетку</button>` : ""}
-        ${owner ? `<button type="button" id="btn-pub">Опублікувати</button>
-          <select id="pause-extend"><option value="1">Пауза: продовжити термін</option><option value="0">Пауза: лишити дату</option></select>
-          <button type="button" class="secondary" id="btn-pause">Пауза</button>
-          <button type="button" class="secondary" id="btn-resume">Відновити</button>
-          <button type="button" class="secondary" id="btn-extend">Продовжити термін</button>
-          <button type="button" class="secondary" id="btn-budget">Збільшити бюджет</button>
-          <button type="button" class="secondary" id="btn-end">Завершити</button>
-          <button type="button" class="secondary" id="btn-arch">Архів</button>` : `<span class="warn">Публікує, ставить на паузу і змінює активний квест лише Олександр або Роксолана. Адмін готує чернетку.</span>`}
+      <div class="editor-foot">
+        <div class="actions">
+          <button type="button" id="btn-save">Зберегти</button>
+          ${owner ? `<button type="button" id="btn-pub">Опублікувати</button>` : `<button type="button" class="secondary" id="btn-submit">На погодження</button>`}
+        </div>
+        <details class="more-actions">
+          <summary>Ще дії</summary>
+          <div class="more-grid">
+            <button type="button" class="secondary" id="btn-dup">Дублювати</button>
+            <button type="button" class="secondary" id="btn-tpl">Як шаблон</button>
+            <button type="button" class="secondary" id="btn-test">Тест</button>
+            ${owner ? `<button type="button" class="secondary" id="btn-submit">На погодження</button>` : ""}
+            ${q.status === "draft" ? `<button type="button" class="secondary" id="btn-del">Видалити чернетку</button>` : ""}
+            ${owner ? `<select id="pause-extend"><option value="1">Пауза: продовжити термін</option><option value="0">Пауза: лишити дату</option></select>
+              <button type="button" class="secondary" id="btn-pause">Пауза</button>
+              <button type="button" class="secondary" id="btn-resume">Відновити</button>
+              <button type="button" class="secondary" id="btn-extend">Продовжити термін</button>
+              <button type="button" class="secondary" id="btn-budget">Збільшити бюджет</button>
+              <button type="button" class="secondary" id="btn-end">Завершити</button>
+              <button type="button" class="secondary" id="btn-arch">Архів</button>` : `<span class="warn">Публікує і змінює активний квест лише Олександр або Роксолана. Адмін готує чернетку.</span>`}
+          </div>
+        </details>
+        <pre id="msg" class="muted"></pre>
       </div>
-      <pre id="msg" class="muted"></pre>
     `;
     bindEditor();
     ed.querySelectorAll("[data-k]").forEach((el) => {
       const k = el.dataset.k;
       if (c[k] != null && el.tagName === "SELECT") el.value = String(c[k]);
     });
+    syncConditionalFields();
+    const onStep = ed.querySelector(".steps button.on");
+    if (onStep) onStep.scrollIntoView({ inline: "center", block: "nearest", behavior: "auto" });
+    if (snap) restoreEditorUi(snap);
+    else if (!opts.keepUi) {
+      const title = ed.querySelector('[data-k="title"]');
+      if (state.focusTitle && title) {
+        title.focus();
+        title.select();
+        state.focusTitle = false;
+      } else if (!opts.keepScroll) {
+        window.scrollTo({ top: 0, behavior: "auto" });
+      }
+    }
+  }
+
+  function syncConditionalFields() {
+    const rew = document.getElementById("rew-type");
+    if (rew) {
+      const percent = rew.value === "percent";
+      document.getElementById("rew-fixed")?.classList.toggle("hidden", percent);
+      document.getElementById("rew-percent")?.classList.toggle("hidden", !percent);
+    }
+    const repeat = document.querySelector('[data-k="repeat_mode"]');
+    const cap = document.getElementById("repeat-cap-wrap");
+    if (repeat && cap) cap.classList.toggle("hidden", repeat.value !== "capped");
+    const allDay = document.getElementById("sch-all");
+    if (allDay) {
+      const hide = allDay.value === "1";
+      document.getElementById("sch-windows")?.classList.toggle("hidden", hide);
+      document.getElementById("btn-add-win")?.classList.toggle("hidden", hide);
+    }
+    const per = document.getElementById("sch-perday");
+    const hours = document.getElementById("day-hours");
+    if (per && hours) hours.classList.toggle("hidden", !per.checked);
+    const auto = document.getElementById("rules-auto");
+    const rules = document.querySelector('[data-k="rules_text"]');
+    if (auto && rules) rules.closest(".field")?.classList.toggle("hidden", auto.checked);
   }
 
   function bindEditor() {
@@ -707,12 +839,36 @@
       await save({ preview: true });
       renderEditor();
     };
+    ed.querySelectorAll("input, select, textarea").forEach((el) => {
+      el.addEventListener("input", markDirty);
+      el.addEventListener("change", markDirty);
+    });
+    ["rew-type", "sch-all", "sch-perday", "rules-auto"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", () => { collect(); syncConditionalFields(); });
+    });
+    const repeat = document.querySelector('[data-k="repeat_mode"]');
+    if (repeat) repeat.addEventListener("change", () => { collect(); syncConditionalFields(); });
+    const audPrev = document.getElementById("btn-aud-preview");
+    if (audPrev) audPrev.onclick = async () => {
+      try {
+        const res = await save({ preview: true });
+        const box = document.getElementById("aud-preview");
+        const list = (res.audience || []).slice(0, 30);
+        if (box) box.innerHTML = `<p>Аудиторія: <strong>${esc(res.audience_size)}</strong></p>` +
+          (list.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>ID</th><th>Імʼя</th></tr></thead><tbody>${list.map((u) => `<tr><td>${esc(u.user_id)}</td><td>${esc(u.name)}</td></tr>`).join("")}</tbody></table></div>` : "");
+      } catch (_) {}
+    };
     document.getElementById("btn-save").onclick = save;
     document.getElementById("btn-dup").onclick = () => act("duplicate");
     document.getElementById("btn-test").onclick = () => act("testing");
     document.getElementById("btn-submit").onclick = () => act("submit");
     const back = document.getElementById("btn-back-list");
-    if (back) back.onclick = () => { collect(); document.body.classList.remove("editing"); };
+    if (back) back.onclick = () => {
+      collect();
+      document.body.classList.remove("editing");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
     const del = document.getElementById("btn-del");
     if (del) del.onclick = () => { if (confirm("Видалити чернетку?")) act("delete"); };
     const pub = document.getElementById("btn-pub");
@@ -826,10 +982,20 @@
     document.querySelectorAll("[data-search]").forEach((inp) => {
       inp.oninput = () => {
         const q = inp.value.toLowerCase();
-        const box = inp.parentElement.querySelector(".catalog");
+        const kind = inp.dataset.search;
+        let box = inp.nextElementSibling;
+        while (box && !box.classList.contains("catalog")) box = box.nextElementSibling;
         if (!box) return;
-        box.innerHTML = (state.catalog.products || []).filter((p) => `${p.product_id} ${p.name || ""}`.toLowerCase().includes(q)).slice(0, 80).map((p) =>
-          `<button type="button" data-add="product_ids" data-id="${esc(p.product_id)}">${esc(p.product_id)} · ${esc(p.name || "")}</button>`).join("");
+        const card = inp.closest("[data-combo]") || inp.closest(".cond-card") || inp.closest(".filter-card");
+        const selected = card ? [...card.querySelectorAll(`:scope > .chips [data-rm="${kind}"], [data-rm="${kind}"]`)].map((el) => el.dataset.id) : [];
+        if (kind === "product_ids") {
+          box.innerHTML = catalogButtons(kind, productItems(q, selected), selected);
+        } else if (kind === "category_ids") {
+          const items = (state.catalog.categories || [])
+            .filter((p) => !q || `${p.category_id} ${p.name || ""}`.toLowerCase().includes(q))
+            .map((p) => ({ id: p.category_id, label: p.name || String(p.category_id) }));
+          box.innerHTML = catalogButtons(kind, items, selected);
+        }
         bindAddButtons();
       };
     });
@@ -840,15 +1006,18 @@
       collect();
       const card = b.closest("[data-combo]") || b.closest(".cond-card") || b.closest(".filter-card");
       if (!card) return;
-      applyAdd(card, b.dataset.add, b.dataset.id);
-      renderEditor();
+      if (b.classList.contains("on")) applyRemove(card, b.dataset.add, b.dataset.id);
+      else applyAdd(card, b.dataset.add, b.dataset.id);
+      markDirty();
+      renderEditor({ keepUi: true });
     });
     document.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => {
       collect();
       const card = b.closest("[data-combo]") || b.closest(".cond-card") || b.closest(".filter-card");
       if (!card) return;
       applyRemove(card, b.dataset.rm, b.dataset.id);
-      renderEditor();
+      markDirty();
+      renderEditor({ keepUi: true });
     });
     document.querySelectorAll("[data-manual]").forEach((inp) => {
       inp.onchange = () => {
@@ -856,7 +1025,8 @@
         const card = inp.closest("[data-combo]") || inp.closest(".cond-card");
         if (!card) return;
         ids(inp.value).forEach((id) => applyAdd(card, inp.dataset.manual, id, true));
-        renderEditor();
+        markDirty();
+        renderEditor({ keepUi: true });
       };
     });
   }
@@ -1092,14 +1262,19 @@
       const idx = state.boot.quests.findIndex((x) => x.id === res.quest.id);
       if (idx >= 0) state.boot.quests[idx] = res.quest;
       const msg = document.getElementById("msg");
-      if (msg) msg.textContent = (res.errors || []).join("\n") || "Збережено";
+      const text = (res.errors || []).join("\n") || "Збережено";
+      if (msg) msg.textContent = text;
+      state.dirty = false;
+      setSaveStatus((res.errors || []).length ? "Є помилки перевірки" : "Збережено", (res.errors || []).length ? "dirty" : "ok");
+      if (!opts.silent) toast((res.errors || []).length ? "Збережено з помилками перевірки" : "Збережено", (res.errors || []).length ? "warn" : "ok");
       const prev = document.getElementById("aud-preview");
-      if (prev) prev.innerHTML = `Аудиторія: <strong>${esc(res.audience_size)}</strong>`;
+      if (prev && res.audience_size != null) prev.innerHTML = `Аудиторія: <strong>${esc(res.audience_size)}</strong>`;
       renderList();
       return res;
     } catch (e) {
       const msg = document.getElementById("msg");
       if (msg) msg.textContent = e.message;
+      toast(e.message, "warn");
       throw e;
     }
   }
@@ -1119,9 +1294,11 @@
       state.current = data.quest || state.current;
       if (state.current.config) state.current.config.image_path = data.image_path;
       renderEditor();
+      toast("Зображення оновлено", "ok");
     } catch (e) {
       const msg = document.getElementById("msg");
       if (msg) msg.textContent = e.message;
+      toast(e.message, "warn");
     }
   }
 
@@ -1132,8 +1309,9 @@
       if (action === "delete") {
         state.current = null;
         localStorage.removeItem("kraft_quest_id");
+        document.body.classList.remove("editing");
         await boot();
-        document.getElementById("editor").innerHTML = `<p class="muted">Чернетку видалено.</p>`;
+        document.getElementById("editor").innerHTML = `<div class="empty-state"><p>Чернетку видалено.</p></div>`;
         return;
       }
       if (action === "duplicate" && res.id) {
@@ -1143,7 +1321,9 @@
       }
       const msg = document.getElementById("msg");
       const nextStatus = (res.quest && res.quest.status) || res.status;
-      if (msg) msg.textContent = Array.isArray(res.errors) ? res.errors.join("\n") : (STATUS[nextStatus] || res.status || "Готово");
+      const done = Array.isArray(res.errors) ? res.errors.join("\n") : (STATUS[nextStatus] || res.status || "Готово");
+      if (msg) msg.textContent = done;
+      toast(done, Array.isArray(res.errors) && res.errors.length ? "warn" : "ok");
       const keep = state.current.id;
       await boot();
       await openQuest(keep);
@@ -1196,10 +1376,14 @@
     if (!tpl) return;
     let config = {};
     try { config = typeof tpl.config_json === "string" ? JSON.parse(tpl.config_json) : (tpl.config || {}); } catch (_) { config = tpl.config || {}; }
+    if (!confirm(`Створити квест із шаблону «${tpl.name}»?`)) return;
     const q = await api("/admin/quests", { method: "POST", body: JSON.stringify({ config }) });
     await boot();
+    state.focusTitle = true;
     openQuest(q.id);
   }
+
+  function isWide() { return window.matchMedia("(min-width: 900px)").matches; }
 
   async function boot() {
     state.boot = await api("/admin/quests");
@@ -1213,20 +1397,56 @@
   document.getElementById("btn-new").onclick = async () => {
     const q = await api("/admin/quests", { method: "POST", body: JSON.stringify({ config: { title: "Новий квест", short_description: "Опис" } }) });
     await boot();
+    state.focusTitle = true;
     openQuest(q.id);
   };
-  document.getElementById("btn-dash").onclick = () => { state.showDash = !state.showDash; renderDash(); };
+  document.getElementById("btn-dash").onclick = () => {
+    if (!isWide() && document.body.classList.contains("editing")) {
+      collect();
+      document.body.classList.remove("editing");
+      state.showDash = true;
+    } else {
+      state.showDash = !state.showDash;
+    }
+    renderDash();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const templates = document.querySelector(".templates");
+  if (templates) templates.open = isWide();
+  if (!isWide()) state.showDash = false;
+  const filtersBtn = document.getElementById("btn-filters");
+  if (filtersBtn) filtersBtn.onclick = () => {
+    const open = document.body.classList.toggle("filters-open");
+    filtersBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    filtersBtn.textContent = open ? "Сховати" : "Фільтри";
+  };
   document.getElementById("search").oninput = renderList;
   document.getElementById("filter-status").onchange = renderList;
   document.getElementById("filter-cat").onchange = renderList;
   document.getElementById("filter-spot").onchange = renderList;
   document.getElementById("filter-date").onchange = renderList;
+  document.querySelectorAll("#quick-status [data-status]").forEach((btn) => {
+    btn.onclick = () => {
+      document.getElementById("filter-status").value = btn.dataset.status || "";
+      renderList();
+    };
+  });
+  const resetFilters = document.getElementById("btn-reset-filters");
+  if (resetFilters) resetFilters.onclick = () => {
+    document.getElementById("search").value = "";
+    document.getElementById("filter-status").value = "";
+    document.getElementById("filter-cat").value = "";
+    document.getElementById("filter-spot").value = "";
+    document.getElementById("filter-date").value = "";
+    renderList();
+  };
   boot().then(() => {
+    renderDash();
     const last = Number(localStorage.getItem("kraft_quest_id") || 0);
-    if (last && (state.boot.quests || []).some((q) => q.id === last)) openQuest(last);
+    if (isWide() && last && (state.boot.quests || []).some((q) => q.id === last)) openQuest(last);
   }).catch((e) => { document.getElementById("editor").innerHTML = `<p>${esc(e.message)}</p>`; });
 
   setInterval(() => {
-    if (state.current && ["draft", "testing", "pending_approval"].includes(state.current.status)) save({ preview: false }).catch(() => {});
+    if (state.current && ["draft", "testing", "pending_approval"].includes(state.current.status)) save({ preview: false, silent: true }).catch(() => {});
   }, 20000);
 })();
