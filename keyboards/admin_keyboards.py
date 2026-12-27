@@ -10,8 +10,9 @@ def admin_keyboard() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="👤 Клієнти"), KeyboardButton(text="📒 Журнал Крафтиків")],
         [KeyboardButton(text="👥 Реферали"), KeyboardButton(text="Адміністратори")],
         [KeyboardButton(text="Посилання"), KeyboardButton(text="🎁 Лояльність")],
-        [KeyboardButton(text="💬 Контакт підтримки"), KeyboardButton(text="🍽 Меню")],
-        [KeyboardButton(text="📍 Точки"), KeyboardButton(text="Головне меню")],
+        [KeyboardButton(text="🎯 Квести"), KeyboardButton(text="🍽 Меню")],
+        [KeyboardButton(text="💬 Контакт підтримки"), KeyboardButton(text="📍 Точки")],
+        [KeyboardButton(text="Головне меню")],
     ]
 
     keyboard = ReplyKeyboardMarkup(keyboard=keyboard, resize_keyboard=True)
@@ -461,6 +462,7 @@ def get_loyalty_settings_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="✏️ Досягнення 5 днів", callback_data="loyalty_edit:ach_days_5_reward_uah")],
             [InlineKeyboardButton(text="✏️ Досягнення 15 днів", callback_data="loyalty_edit:ach_days_15_reward_uah")],
             [InlineKeyboardButton(text="✏️ Досягнення 30 днів", callback_data="loyalty_edit:ach_days_30_reward_uah")],
+            [InlineKeyboardButton(text="🎯 Квести / конструктор", callback_data="quests_admin")],
             [InlineKeyboardButton(text="🔄 Оновити", callback_data="loyalty_refresh")],
             [InlineKeyboardButton(text="👥 Реферали на перевірці", callback_data="referral_review_list")],
             [InlineKeyboardButton(text="👤 До клієнтів", callback_data="clients_hub")],

@@ -914,14 +914,12 @@ def _esc_mail(s) -> str:
     )
 
 
-@router.callback_query(IsAdmin(), F.data == "quests_admin")
-async def quests_admin(callback_query: types.CallbackQuery):
+def _quests_admin_payload() -> tuple[str, InlineKeyboardMarkup]:
     from database_functions import quest_campaigns_db as qcdb
-
-    camps = qcdb.list_campaigns()
     from config import WEBAPP_URL
     from aiogram.types import WebAppInfo
 
+    camps = qcdb.list_campaigns()
     extra = []
     if WEBAPP_URL:
         extra.append(
@@ -930,13 +928,27 @@ async def quests_admin(callback_query: types.CallbackQuery):
     kb = quests_admin_keyboard(camps)
     if extra:
         kb.inline_keyboard = extra + list(kb.inline_keyboard)
-    await callback_query.message.edit_text(
+    text = (
         "🎯 <b>Квести / акції</b>\n\n"
         "Конструктор: квести, товарні акції та персональні пропозиції.\n"
-        "Адміністратори готують чернетки. Публікують лише Олександр або Роксолана.",
-        parse_mode="HTML",
-        reply_markup=kb,
+        "Адміністратори готують чернетки. Публікують лише Олександр або Роксолана."
     )
+    if not WEBAPP_URL:
+        text += "\n\nКонструктор зʼявиться після налаштування WEBAPP_URL."
+    return text, kb
+
+
+@router.message(IsAdmin(), F.text == "🎯 Квести")
+async def quests_admin_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    text, kb = _quests_admin_payload()
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.callback_query(IsAdmin(), F.data == "quests_admin")
+async def quests_admin(callback_query: types.CallbackQuery):
+    text, kb = _quests_admin_payload()
+    await callback_query.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await callback_query.answer()
 
 
