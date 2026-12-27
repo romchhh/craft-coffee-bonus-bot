@@ -49,6 +49,28 @@ QUEST_WINDOW_DAYS = int(getenv("QUEST_WINDOW_DAYS", "14"))
 # Cashback from Заряд and birthday/referral are independent of this flag.
 QUESTS_ENABLED = getenv("QUESTS_ENABLED", "0") == "1"
 
+
+def _parse_id_list(raw: str) -> list[int]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    inner = text[1:-1] if text.startswith("[") and text.endswith("]") else text
+    out = []
+    for part in inner.split(","):
+        part = part.strip()
+        if part.isdigit():
+            out.append(int(part))
+    return out
+
+
+# Only these Telegram IDs may publish / manage live quests (Oleksandr, Roksolana).
+QUEST_OWNER_IDS = _parse_id_list(getenv("QUEST_OWNER_IDS", ""))
+QUEST_OWNER_USERNAMES = [
+    x.strip().lstrip("@")
+    for x in (getenv("QUEST_OWNER_USERNAMES") or "Oleksandr_Hniezdilov").split(",")
+    if x.strip()
+]
+
 # Telegram username for client support (editable in admin → Контакт підтримки)
 SUPPORT_USERNAME = (getenv("SUPPORT_USERNAME") or "Oleksandr_Hniezdilov").strip().lstrip("@")
 
@@ -112,3 +134,5 @@ BACKUP_ENABLED = getenv("BACKUP_ENABLED", "1") == "1"
 BACKUP_HOUR_KYIV = int(getenv("BACKUP_HOUR_KYIV", "3") or "3")
 BACKUP_MINUTE_KYIV = int(getenv("BACKUP_MINUTE_KYIV", "15") or "15")
 BACKUP_KEEP_DAYS = int(getenv("BACKUP_KEEP_DAYS", "14") or "14")
+# TZ 14.5: three backups per day (~8h). Comma-separated Kyiv hours.
+BACKUP_HOURS_KYIV = getenv("BACKUP_HOURS_KYIV", "3,11,19")

@@ -725,6 +725,14 @@ async def handle_publish_confirmation(callback_query: types.CallbackQuery, state
     from database_functions import mailing_jobs_db as mdb
 
     user_id = callback_query.from_user.id
+    from services.quest_roles import is_owner, owner_ids
+
+    if owner_ids() and not is_owner(user_id):
+        await callback_query.answer(
+            "Розсилку публікує лише Олександр або Роксолана",
+            show_alert=True,
+        )
+        return
     initialize_user_data(user_id)
     opted_out = count_mailing_opted_out()
     user_ids, aud_label = _resolve_recipients(user_id)
@@ -911,12 +919,23 @@ async def quests_admin(callback_query: types.CallbackQuery):
     from database_functions import quest_campaigns_db as qcdb
 
     camps = qcdb.list_campaigns()
+    from config import WEBAPP_URL
+    from aiogram.types import WebAppInfo
+
+    extra = []
+    if WEBAPP_URL:
+        extra.append(
+            [InlineKeyboardButton(text="🛠 Конструктор квестів", web_app=WebAppInfo(url=f"{WEBAPP_URL}/admin/quests"))]
+        )
+    kb = quests_admin_keyboard(camps)
+    if extra:
+        kb.inline_keyboard = extra + list(kb.inline_keyboard)
     await callback_query.message.edit_text(
         "🎯 <b>Квести / акції</b>\n\n"
-        "Тут запускаємо заморожені й сезонні акції.\n"
-        "Почни з тестової «3 візити» — зʼявиться в клієнтському меню «🎯 Квести».",
+        "Конструктор: квести, товарні акції та персональні пропозиції.\n"
+        "Адміністратори готують чернетки. Публікують лише Олександр або Роксолана.",
         parse_mode="HTML",
-        reply_markup=quests_admin_keyboard(camps),
+        reply_markup=kb,
     )
     await callback_query.answer()
 

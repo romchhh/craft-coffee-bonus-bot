@@ -849,6 +849,12 @@ async def on_startup(router):
     start_backup_cron(bot)
     start_balance_sync()
     try:
+        from services.quest_cron import start_quest_cron
+
+        start_quest_cron()
+    except Exception:
+        log.exception("quest cron start")
+    try:
         from services.bonus_ops import resume_incomplete_ops
 
         await asyncio.to_thread(lambda: resume_incomplete_ops(limit=50))

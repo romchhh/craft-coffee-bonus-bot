@@ -76,6 +76,12 @@ def _migrate():
         "last_known_bonus_at": "TEXT",
         # Optional admin-set cashback %; effective = max(personal, charge tier)
         "personal_cashback_percent": "REAL",
+        # Quest constructor: never inferred; unknown stays NULL
+        "gender": "TEXT",
+        "is_staff": "INTEGER DEFAULT 0",
+        "is_test_account": "INTEGER DEFAULT 0",
+        # Separate from bonuses_blocked — quests only
+        "quests_blocked": "INTEGER DEFAULT 0",
     }
     for name, typedef in additions.items():
         if name not in cols:

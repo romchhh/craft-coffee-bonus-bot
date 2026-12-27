@@ -127,6 +127,14 @@ async def index(_request: web.Request) -> web.FileResponse:
     return web.FileResponse(WEBAPP_DIR / "index.html")
 
 
+async def quests_page(_request: web.Request) -> web.FileResponse:
+    return web.FileResponse(WEBAPP_DIR / "index.html")
+
+
+async def admin_quests_page(_request: web.Request) -> web.FileResponse:
+    return web.FileResponse(WEBAPP_DIR / "admin-quests.html")
+
+
 async def birthday_page(_request: web.Request) -> web.FileResponse:
     return web.FileResponse(WEBAPP_DIR / "birthday.html")
 
@@ -1331,6 +1339,8 @@ async def poster_webhook(request: web.Request) -> web.Response:
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index)
+    app.router.add_get("/quests", quests_page)
+    app.router.add_get("/admin/quests", admin_quests_page)
     app.router.add_get("/birthday", birthday_page)
     app.router.add_get("/privacy", privacy_page)
     app.router.add_get("/rules", rules_page)
@@ -1367,6 +1377,9 @@ def create_app() -> web.Application:
     )
     app.router.add_post("/wallet/apple/v1/log", apple_wallet_log)
     app.router.add_post("/webhook/poster", poster_webhook)
+    from services.quest_api import register_quest_routes
+
+    register_quest_routes(app)
     app.router.add_static("/static/", WEBAPP_DIR, show_index=False)
     return app
 

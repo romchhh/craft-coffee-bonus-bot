@@ -54,6 +54,7 @@
   let state = {
     tab: "card",
     me: null,
+    questOpen: null,
     spots: null,
     menu: null,
     menuCategories: null,
@@ -380,7 +381,23 @@
     initDataPromise = null;
   }
 
+  function devUserId() {
+    try {
+      return (new URLSearchParams(location.search).get("dev_user_id") || "").trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function apiUrl(path) {
+    const dev = devUserId();
+    const base = `/api${path}`;
+    if (!dev) return base;
+    return base + (base.includes("?") ? "&" : "?") + "dev_user_id=" + encodeURIComponent(dev);
+  }
+
   async function resolveInitData(force = false) {
+    if (devUserId()) return "";
     if (!tg) return "";
     if (!force && cachedInitData) return cachedInitData;
     if (!force && initDataPromise) return initDataPromise;
@@ -439,12 +456,14 @@
     return 10000;
   }
 
-  async function api(path, attempt = 0) {
+  async function api(path, attempt = 0, opts = {}) {
     const maxAttempts = 2;
     const initData = await resolveInitData(attempt > 0);
+    const headers = buildApiHeaders(initData);
+    if (opts.body) headers["Content-Type"] = "application/json";
     const res = await fetchWithTimeout(
-      `/api${path}`,
-      { headers: buildApiHeaders(initData) },
+      apiUrl(path),
+      { method: opts.method || "GET", headers, body: opts.body },
       apiTimeoutFor(path)
     );
     const data = await res.json().catch(() => ({}));
@@ -454,12 +473,12 @@
       if (res.status === 401 && attempt < maxAttempts - 1) {
         resetInitDataCache();
         await sleep(250);
-        return api(path, attempt + 1);
+        return api(path, attempt + 1, opts);
       }
       // Fresh registration race: one short retry for /me 404
       if (res.status === 404 && /\/me(\?|$)/.test(path) && attempt < 1) {
         await sleep(500);
-        return api(path, attempt + 1);
+        return api(path, attempt + 1, opts);
       }
       const err = new Error(errText);
       err.httpStatus = res.status;
@@ -473,7 +492,7 @@
     const initData = await resolveInitData(attempt > 0);
     const headers = { ...buildApiHeaders(initData), "Content-Type": "application/json" };
     const res = await fetchWithTimeout(
-      `/api${path}`,
+      apiUrl(path),
       {
         method: "POST",
         headers,
@@ -610,11 +629,10 @@
   }
 
   function setTab(tab) {
-    if (tab === "quests") tab = "card";
     state.tab = tab;
     closeBarcodeModal();
     unlockAppScroll();
-    const navTabs = new Set(["card", "menu", "spots", "history"]);
+    const navTabs = new Set(["card", "quests", "menu", "spots", "history"]);
     [...tabs.querySelectorAll("button")].forEach((b) => {
       const on = navTabs.has(tab) && b.dataset.tab === tab;
       b.setAttribute("aria-current", on ? "page" : "false");
@@ -898,6 +916,8 @@
       ${renderBirthdayHome(me)}
 
       ${renderReferralHome(me)}
+
+      ${renderFeaturedQuests(me)}
     `;
   }
 
@@ -909,6 +929,66 @@
   function renderPrivacy() {
     if (window.CraftLegal?.privacyHtml) return window.CraftLegal.privacyHtml();
     return `<div class="empty"><p class="muted">Політика тимчасово недоступна</p></div>`;
+  }
+
+  function renderFeaturedQuests(me) {
+    const featured = (((me || {}).quests || {}).constructor || {}).featured || [];
+    if (!featured.length) return "";
+    return `<div class="quest-section-title">Активні пропозиції</div>` +
+      featured.map((q) => renderConstructorCard(q, { compact: true })).join("");
+  }
+
+  function renderConstructorCard(q, opts = {}) {
+    const fmtQuestNum = (n) => {
+      const v = Number(n || 0);
+      return Number.isInteger(v) ? String(v) : v.toFixed(1);
+    };
+    const pctParts = (q.progress || []).map((p) => {
+      const target = Number(p.target || 1);
+      const progress = Math.min(Number(p.progress || 0), target);
+      const pct = target > 0 ? Math.min(100, (progress / target) * 100) : 0;
+      return `<div class="quest-progress-meta">${escapeHtml(p.label || "Прогрес")}: ${fmtQuestNum(progress)} / ${fmtQuestNum(target)}</div>
+        <div class="charge-track" aria-hidden="true"><div class="charge-fill" style="width:${pct}%"></div></div>`;
+    }).join("");
+    const doneNow = Number(q.completions || 0) > 0;
+    const inactive = q.hours_active === false && q.status === "active";
+    const next = q.next_activation ? ` Наступна активація: ${escapeHtml(q.next_activation)}` : "";
+    const paused = q.status === "paused" ? `<p class="muted">Квест тимчасово на паузі. Прогрес збережено.</p>` : "";
+    const limit = q.limit_exhausted ? `<p class="muted">Ліміт акції вичерпано.</p>` : "";
+    const activate = q.needs_activation
+      ? `<div class="quest-actions"><button type="button" class="btn-quest" data-quest-activate="${escapeHtml(String(q.id))}">Активувати</button></div>`
+      : "";
+    return `<div class="quest-card ${opts.done || doneNow ? "done" : ""}" data-quest-open="${escapeHtml(String(q.id))}">
+      ${q.image_path ? `<img class="quest-card-img" src="${escapeHtml(q.image_path)}" alt="">` : ""}
+      <div class="quest-reward">${escapeHtml(q.emoji || "☕")} ${escapeHtml(q.reward_label || "")}</div>
+      <h3>${escapeHtml(q.title || "Квест")}</h3>
+      ${doneNow ? `<span class="quest-status">${icon("check")} Виконано</span>` : ""}
+      <p class="muted">${escapeHtml(q.short_description || "")}</p>
+      ${opts.compact ? "" : `<p>${escapeHtml(q.rules_text || "")}</p>`}
+      ${pctParts}
+      ${inactive ? `<p class="muted">Зараз неактивний.${next}</p>` : ""}
+      ${paused}
+      ${q.personal_ends_at ? `<p class="muted">Ваш термін до ${escapeHtml(q.personal_ends_at)}</p>` : ""}
+      ${q.ends_at ? `<p class="muted">Діє до ${escapeHtml(q.ends_at)}</p>` : ""}
+      ${limit}
+      ${activate}
+    </div>`;
+  }
+
+  function renderQuestDetail(q) {
+    const history = (q.history || []).map((h) => `<div class="quest-history-row">
+      <span>${escapeHtml(h.closed_at || "—")}</span>
+      <span>${escapeHtml(h.spot_id ? `Кавʼярня ${h.spot_id}` : "Чек")}</span>
+      <span>${escapeHtml(h.payed_sum_uah != null ? `${h.payed_sum_uah} грн` : "")}</span>
+    </div>`).join("") || `<p class="muted">Зарахованих покупок ще немає.</p>`;
+    return `<button type="button" class="legal-home-link" data-quest-back>← До списку квестів</button>
+      ${renderConstructorCard(q)}
+      <div class="quest-card">
+        <h3>Історія покупок</h3>
+        ${history}
+        ${q.completions ? `<p class="muted">Виконань: <strong>${escapeHtml(String(q.completions))}</strong> · Крафтиків: <strong>${escapeHtml(String(q.reward_sum || 0))}</strong></p>` : ""}
+        <p class="muted">${escapeHtml(q.sync_note || "Чек із Poster може зʼявитися з невеликою затримкою.")}</p>
+      </div>`;
   }
 
   function renderQuestProgressBar(q) {
@@ -928,6 +1008,9 @@
     const doneBadge = `<span class="quest-status">${icon("check")} Виконано</span>`;
     const bdayDisplay = hasBirthday(me.birthday) ? fmtBirthday(me.birthday) : "";
     const cycleEnds = Q.cycle_ends ? ` · до ${escapeHtml(Q.cycle_ends)}` : "";
+    const rBonus = Q.referral_bonus_uah ?? 10;
+    const refOk = Number(Q.referrals_successful ?? Q.referrals_count ?? 0);
+    const refEarned = Number(Q.referrals_earned_uah ?? 0);
 
     let html = `<div class="section-title"><div class="title-ico">${icon("sparkles")}</div><h2>Квести</h2></div>
       <p class="muted" style="margin-top:-6px">Завдання з Крафтиками на баланс${cycleEnds}</p>`;
@@ -976,6 +1059,42 @@
     }
 
     activeParts.push(renderReferralBlock(me, { asPanel: false }));
+
+    const ctor = Q.constructor || {};
+    const ctorCards = ctor.constructor || [];
+    if (ctor.unseen) {
+      html += `<p class="muted">Нових пропозицій: <strong>${escapeHtml(String(ctor.unseen))}</strong></p>`;
+    }
+    if (ctor.stats) {
+      html += `<p class="muted">Виконано квестів: <strong>${escapeHtml(String(ctor.stats.completions || 0))}</strong> · зароблено <strong>${escapeHtml(String(ctor.stats.kraftyky || 0))}</strong> Крафтиків</p>`;
+    }
+    if (state.questOpen) {
+      return html + renderQuestDetail(state.questOpen);
+    }
+    html += `<div class="quest-tabs">
+      <button type="button" class="quest-tab ${state.questTab === "quest" || !state.questTab ? "on" : ""}" data-quest-tab="quest">Квести</button>
+      <button type="button" class="quest-tab ${state.questTab === "promo" ? "on" : ""}" data-quest-tab="promo">Акції</button>
+      <button type="button" class="quest-tab ${state.questTab === "personal" ? "on" : ""}" data-quest-tab="personal">Персональні</button>
+    </div>`;
+    const tab = state.questTab || "quest";
+    const list = ((ctor.by_category || {})[tab]) || ctorCards.filter((c) => (c.category || "quest") === tab);
+    if (!list.length) {
+      html += `<div class="empty"><p class="muted">У цій вкладці поки немає пропозицій</p></div>`;
+    }
+    for (const q of list) {
+      html += renderConstructorCard(q);
+    }
+    if (ctor.sync_note) {
+      html += `<p class="muted quest-sync-note">${escapeHtml(ctor.sync_note)}</p>`;
+    }
+    if ((ctor.history || []).length) {
+      html += `<div class="quest-section-title">Історія квестів</div>`;
+      for (const q of ctor.history) {
+        html += renderConstructorCard(q, { done: true });
+      }
+    }
+
+    html += `<div class="quest-section-title">Базові завдання</div>`;
 
     for (const q of Q.active || []) {
       const reward = Number(q.reward_uah || 0);
@@ -1350,6 +1469,7 @@
     let html = "";
     try {
       if (state.tab === "card") html = renderCard();
+      else if (state.tab === "quests") html = renderQuests();
       else if (state.tab === "spots") html = renderSpots();
       else if (state.tab === "menu") html = renderMenu();
       else if (state.tab === "history") html = renderHistory();
@@ -1473,6 +1593,48 @@
 
     content.querySelectorAll("[data-tab-go]").forEach((btn) => {
       btn.addEventListener("click", () => setTab(btn.getAttribute("data-tab-go")));
+    });
+    content.querySelectorAll("[data-quest-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.questTab = btn.getAttribute("data-quest-tab");
+        render();
+      });
+    });
+    content.querySelectorAll("[data-quest-activate]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute("data-quest-activate");
+        try {
+          await api(`/quests/${id}/activate`, { method: "POST", body: "{}" });
+          const me = await api("/me");
+          state.me = me;
+          if (state.questOpen && String(state.questOpen.id) === String(id)) {
+            state.questOpen = await api(`/quests/${id}`);
+          }
+          render();
+        } catch (err) {
+          btn.textContent = err.message || "Не вдалося активувати";
+        }
+      });
+    });
+    content.querySelectorAll("[data-quest-open]").forEach((card) => {
+      card.addEventListener("click", async (e) => {
+        if (e.target.closest("[data-quest-activate]")) return;
+        const id = card.getAttribute("data-quest-open");
+        try {
+          state.questOpen = await api(`/quests/${id}`);
+          if (state.tab !== "quests") setTab("quests");
+          else render();
+        } catch (err) {
+          card.insertAdjacentHTML("beforeend", `<p class="muted">${escapeHtml(err.message || "Не вдалося відкрити квест")}</p>`);
+        }
+      });
+    });
+    content.querySelectorAll("[data-quest-back]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.questOpen = null;
+        render();
+      });
     });
     content.querySelectorAll("[data-legal-back]").forEach((btn) => {
       btn.addEventListener("click", () => setTab("card"));
@@ -1680,7 +1842,7 @@
     try {
       const initData = await resolveInitData(attempt > 0);
       if (seq !== loadAllSeq) return;
-      if (tg && !initData) {
+      if (tg && !initData && !devUserId()) {
         const err = new Error("Не вдалося отримати сесію Telegram.");
         err.code = "session";
         throw err;
@@ -1698,6 +1860,9 @@
           tg.disableClosingConfirmation();
         }
       } catch (_) {}
+      if (location.pathname.replace(/\/$/, "") === "/quests") {
+        state.tab = "quests";
+      }
       render();
       loadSecondaryData();
       loadMenu();
@@ -1722,6 +1887,7 @@
 
   tabs.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-tab]");
+    if (btn && btn.dataset.tab === "quests") state.questOpen = null;
     if (!btn) return;
     setTab(btn.dataset.tab);
   });

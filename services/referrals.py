@@ -275,6 +275,12 @@ def grant_pending_referral(ref: dict) -> dict[str, Any]:
         expires_at=expires_at,
     )
     mark_referral_bonus_paid(friend_id)
+    try:
+        from services.quest_engine import on_referral_paid
+
+        on_referral_paid(int(ref["referrer_user_id"]), friend_id)
+    except Exception:
+        log.exception("quest referral progress friend=%s", friend_id)
     return {
         "status": "ok",
         "amount_uah": amount,

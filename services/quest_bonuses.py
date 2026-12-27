@@ -149,4 +149,18 @@ def maybe_grant_annual_birthday(user_id: int) -> float:
 def quests_payload(user_id: int) -> dict:
     from services.quests import build_quests_ui
 
-    return build_quests_ui(int(user_id))
+    payload = build_quests_ui(int(user_id))
+    try:
+        from services.quest_client import client_payload
+
+        payload["constructor"] = client_payload(int(user_id))
+    except Exception:
+        payload["constructor"] = {
+            "constructor": [],
+            "by_category": {"quest": [], "promo": [], "personal": []},
+            "featured": [],
+            "history": [],
+            "unseen": 0,
+            "stats": {"completions": 0, "kraftyky": 0},
+        }
+    return payload

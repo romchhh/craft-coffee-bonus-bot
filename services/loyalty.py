@@ -152,6 +152,22 @@ async def process_closed_transaction(transaction_id: str | int, bot=None) -> dic
         log.warning("quests update failed user=%s: %s", user["user_id"], exc)
 
     try:
+        from services.quest_engine import process_poster_purchase
+
+        ctor = process_poster_purchase(int(user["user_id"]), tx, closed_at=closed_at)
+        for ev in ctor.get("events") or []:
+            quest_events.append(
+                {
+                    "title": ev.get("title") or "Квест",
+                    "reward_uah": ev.get("reward_uah") or 0,
+                    "constructor": True,
+                    "completed": True,
+                }
+            )
+    except Exception as exc:
+        log.warning("quest constructor failed user=%s: %s", user["user_id"], exc)
+
+    try:
         from services.referrals import qualify_referral_on_purchase
 
         ref_result = qualify_referral_on_purchase(
@@ -248,7 +264,7 @@ async def process_closed_transaction(transaction_id: str | int, bot=None) -> dic
         quiet = is_loyalty_quiet_hours()
         if quiet:
             log.info(
-                "quiet hours: skip cashback/quest notify user=%s bonus=%s",
+                "quiet hours: skip cashback notify user=%s bonus=%s",
                 user["user_id"],
                 bonus_uah,
             )
@@ -265,9 +281,28 @@ async def process_closed_transaction(transaction_id: str | int, bot=None) -> dic
                 )
             except Exception as exc:
                 log.warning("telegram notify failed user=%s: %s", user["user_id"], exc)
-            for ev in quest_events:
-                if not ev.get("completed"):
-                    continue
+        ctor_done = [ev for ev in quest_events if ev.get("constructor") and ev.get("completed")]
+        other_done = [ev for ev in quest_events if not ev.get("constructor") and ev.get("completed")]
+        if ctor_done:
+            total = sum(float(ev.get("reward_uah") or 0) for ev in ctor_done)
+            titles = ", ".join(str(ev.get("title") or "Квест") for ev in ctor_done)
+            text = (
+                f"🎯 <b>Виконано: {titles}</b>\n\n"
+                f"Нараховано <b>+{total:g}</b> Крафтиків. Вони вже на балансі."
+            )
+            try:
+                from keyboards.client_keyboards import get_open_card_inline
+
+                await bot.send_message(
+                    int(user["user_id"]),
+                    text,
+                    parse_mode="HTML",
+                    reply_markup=get_open_card_inline(),
+                )
+            except Exception as exc:
+                log.info("quest notify failed: %s", exc)
+        if not quiet:
+            for ev in other_done:
                 reward = float(ev.get("reward_uah") or 0)
                 title = ev.get("title") or "Квест"
                 if ev.get("symbolic") and reward <= 0:

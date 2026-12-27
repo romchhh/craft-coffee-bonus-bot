@@ -111,7 +111,8 @@ async def send_backup_to_admins(bot, *, reason: str = "щоденний") -> dic
         f"Файл: <code>{path.name}</code>\n"
         f"Розмір: {size_mb:.2f} МБ\n"
         f"Час (Київ): {now_kyiv().strftime('%d.%m.%Y %H:%M')}\n\n"
-        "Зберігай файл поза сервером. Відновлення — замінити data.db і перезапустити бота."
+        "Зберігай файл поза сервером. Відновлення: зупинити бота, звірити нові чеки/"
+        "бонуси після знімка, не накочувати стару копію поверх нових операцій без звірки."
     )
 
     recipients = admin_recipient_ids()
@@ -136,12 +137,31 @@ async def send_backup_to_admins(bot, *, reason: str = "щоденний") -> dic
     return report
 
 
+def _backup_hours() -> list[int]:
+    from config import BACKUP_HOUR_KYIV, BACKUP_HOURS_KYIV
+
+    hours: list[int] = []
+    for part in str(BACKUP_HOURS_KYIV or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            hours.append(int(part) % 24)
+    if not hours:
+        hours = [int(BACKUP_HOUR_KYIV) % 24]
+    return sorted(set(hours))
+
+
 def _seconds_until_next_run(hour: int, minute: int) -> float:
     now = now_kyiv()
     target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if target <= now:
         target = target + timedelta(days=1)
     return max(30.0, (target - now).total_seconds())
+
+
+def _seconds_until_next_backup(minute: int) -> tuple[float, int]:
+    waits = [(_seconds_until_next_run(h, minute), h) for h in _backup_hours()]
+    waits.sort()
+    return waits[0]
 
 
 async def _backup_loop(bot) -> None:
@@ -155,7 +175,7 @@ async def _backup_loop(bot) -> None:
             except asyncio.TimeoutError:
                 continue
             break
-        wait_s = _seconds_until_next_run(hour, minute)
+        wait_s, hour = _seconds_until_next_backup(minute)
         log.info("db backup: next run in %.0fs (Kyiv %02d:%02d)", wait_s, hour, minute)
         try:
             await asyncio.wait_for(_cron_stop.wait(), timeout=wait_s)
@@ -165,7 +185,7 @@ async def _backup_loop(bot) -> None:
         if _cron_stop.is_set():
             break
         try:
-            report = await send_backup_to_admins(bot, reason="щоденний автобекап")
+            report = await send_backup_to_admins(bot, reason="автобекап 3×/добу")
             log.info(
                 "db backup done ok=%s sent=%s errors=%s path=%s",
                 report.get("ok"),
