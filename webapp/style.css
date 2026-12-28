@@ -1778,6 +1778,60 @@ body.wallet-loading-open {
   margin-bottom: 10px;
 }
 
+.quest-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin: 4px 0 8px;
+}
+
+.quest-goods {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 8px 0 10px;
+  padding-bottom: 2px;
+}
+
+.quest-good {
+  flex: 0 0 auto;
+  width: 76px;
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  text-align: center;
+}
+
+.quest-good img,
+.quest-good-ph {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  object-fit: cover;
+  background: var(--soft);
+}
+
+.quest-good-ph {
+  display: grid;
+  place-items: center;
+}
+
+.quest-good span {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.quest-history-row {
+  grid-template-columns: 1.2fr 1fr auto;
+}
+
+.quest-history-goods {
+  grid-column: 1 / -1;
+  color: var(--sub);
+  font-size: 12px;
+}
+
 .quest-card.done {
   background: var(--soft);
   border-color: rgba(0, 0, 0, 0.06);

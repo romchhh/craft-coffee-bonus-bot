@@ -28,7 +28,7 @@ def default_config() -> dict:
         "category": "quest",
         "participation_mode": "auto",
         "sort_priority": 100,
-        "conditions": {"op": "and", "items": [{"type": "receipt_count", "count": 1, "id": "c0"}]},
+        "conditions": {"op": "and", "items": [{"type": "product_qty", "qty": 1, "product_ids": [], "category_ids": [], "id": "c0"}]},
         "reward": {"type": "fixed", "amount": 10, "percent": 5, "percent_scope": "matching", "sum_mode": "cash"},
         "sum_mode": "cash",
         "unit_mode": "once_per_receipt",
@@ -106,19 +106,27 @@ def _leaf_rule(lf: dict) -> str:
     typ = lf.get("type")
     n = lf.get("qty") or lf.get("count") or lf.get("amount") or lf.get("days") or 1
     same = str(lf.get("count_mode") or "") == "same_receipt"
+    try:
+        from services.quest_catalog import leaf_names
+
+        names = leaf_names(lf)
+    except Exception:
+        names = []
+    goods = ", ".join(names[:6])
+    extra = f" ({goods})" if goods else ""
     mapping = {
-        "product_qty": f"Купи {n} од. обраних товарів" + (" в одному чеку" if same else ""),
-        "receipt_count": f"Зроби {n} окремих покупок",
-        "min_receipt_sum": f"Чек від {n} грн",
-        "spend_sum": f"Витрать {n} грн",
-        "combo": "Купи комбінацію товарів в одному чеку",
-        "unique_spots": f"Зроби покупки у {n} різних кавʼярнях",
-        "specific_spots": "Купуй у зазначених кавʼярнях",
-        "streak_days": f"Купуй {n} днів поспіль",
-        "repeat_same_day": f"Зроби {n} покупки в один день",
+        "product_qty": f"Купи {n} од." + (f" {goods}" if goods else " обраних товарів") + (" в одному чеку" if same else ""),
+        "receipt_count": f"Зроби {n} окремих покупок" + extra,
+        "min_receipt_sum": f"Чек від {n} грн" + extra,
+        "spend_sum": f"Витрать {n} грн" + extra,
+        "combo": "Купи комбінацію товарів в одному чеку" + extra,
+        "unique_spots": f"Зроби покупки у {n} різних кавʼярнях" + extra,
+        "specific_spots": "Купуй у зазначених кавʼярнях" + extra,
+        "streak_days": f"Купуй {n} днів поспіль" + extra,
+        "repeat_same_day": f"Зроби {n} покупки в один день" + extra,
         "referrals": f"Запроси {n} друзів",
-        "unique_products": f"Спробуй {n} різних товарів",
-        "drink_size": f"Купи {n} напоїв обраного розміру" + (" в одному чеку" if same else ""),
+        "unique_products": f"Спробуй {n} різних товарів" + extra,
+        "drink_size": f"Купи {n} напоїв обраного розміру" + extra + (" в одному чеку" if same else ""),
     }
     return mapping.get(typ, str(typ))
 
@@ -172,6 +180,12 @@ def validate_config(cfg: dict) -> list[str]:
             errors.append("Для конкретних локацій обери хоча б одну кавʼярню")
         if typ in {"min_receipt_sum", "spend_sum"} and float(lf.get("amount") or 0) <= 0:
             errors.append("Грошова умова має бути більшою за 0")
+        if typ in {"product_qty", "drink_size"} and not (
+            lf.get("product_ids") or lf.get("category_ids") or lf.get("mod_ids")
+        ):
+            errors.append("Обери конкретні товари з меню Poster")
+        if typ == "drink_size" and not (lf.get("mod_ids") or []):
+            errors.append("Для розміру напою обери модифікацію з Poster")
     reward = cfg.get("reward") or {}
     if reward.get("type") == "percent":
         if float(reward.get("percent") or 0) <= 0:

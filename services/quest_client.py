@@ -5,6 +5,7 @@ from database_functions import quest_engine_db as qdb
 from database_functions.client_db import get_user
 from services.quest_admin import merge_config
 from services.quest_conditions import assign_leaf_ids, evaluate_tree, walk_leaves
+from services.quest_catalog import leaf_names, load_maps, targets_for_config
 from services.quest_engine import _user_allowed
 from services.quest_schedule import next_activation, parse_bound, receipt_in_schedule
 from utils.kyiv_time import now_kyiv
@@ -58,25 +59,49 @@ def client_quest_card(quest: dict, user: dict, *, detail: bool = False) -> dict 
         (int(quest["id"]), uid),
     ).fetchone()
     unseen = views_row is None
+    try:
+        _products, _categories, spots = load_maps()
+        targets = targets_for_config(cfg)
+    except Exception:
+        spots = {}
+        targets = []
+    for row in ui:
+        leaf = next((lf for lf in walk_leaves(conditions) if str(lf.get("id")) == str(row.get("id"))), None)
+        if not leaf:
+            continue
+        try:
+            names = leaf_names(leaf)
+        except Exception:
+            names = []
+        if names:
+            row["label"] = f"{row.get('label')}: {', '.join(names[:4])}"
+            row["products"] = names
     contribs = []
     if detail:
         for c in qdb.list_contributions(int(quest["id"]), uid)[-20:]:
             rec = qdb.get_receipt(c["transaction_id"]) or {}
+            spot = spots.get(str(rec.get("spot_id") or "")) or {}
             contribs.append(
                 {
                     "transaction_id": c["transaction_id"],
                     "closed_at": rec.get("closed_at"),
                     "spot_id": rec.get("spot_id"),
+                    "spot_name": spot.get("spot_name") or "",
                     "payed_sum_uah": rec.get("payed_sum_uah"),
+                    "products": [str(p.get("name") or p.get("product_id") or "") for p in (rec.get("products") or [])][:8],
                 }
             )
+    cover = cfg.get("image_path") or ""
+    if not cover:
+        cover = next((t.get("photo_url") or "" for t in targets if t.get("photo_url")), "")
     return {
         "id": quest["id"],
         "public_id": quest.get("public_id"),
         "category": cfg.get("category") or quest.get("category"),
         "title": cfg.get("title") or quest.get("title"),
         "emoji": cfg.get("emoji") or "☕",
-        "image_path": cfg.get("image_path") or "",
+        "image_path": cover,
+        "targets": targets,
         "short_description": cfg.get("short_description") or "",
         "rules_text": cfg.get("rules_text") or "",
         "reward_label": reward_label,

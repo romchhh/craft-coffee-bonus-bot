@@ -23,19 +23,23 @@
   };
   const CATEGORY = { quest: "Квест", promo: "Товарна акція", personal: "Персональна" };
   const MECHANICS = [
-    ["product_qty", "Кількість товарів", "Купи N одиниць обраних товарів"],
-    ["receipt_count", "Кількість покупок", "N окремих чеків"],
-    ["min_receipt_sum", "Мінімальна сума чека", "Чек від суми"],
-    ["spend_sum", "Накопичена сума", "Витрать суму за період"],
+    ["product_qty", "Конкретні товари", "Купи N одиниць капучино, американо чи інших позицій"],
+    ["receipt_count", "Кількість покупок", "N окремих чеків. Можна обмежити конкретними товарами"],
+    ["min_receipt_sum", "Мінімальна сума чека", "Чек від суми. Можна вимагати обрані товари"],
+    ["spend_sum", "Накопичена сума", "Витрать суму за період. Можна рахувати лише обрані товари"],
     ["combo", "Комбо в одному чеку", "Кілька груп товарів разом"],
     ["unique_spots", "Різні кавʼярні", "Покупки у N різних локаціях"],
     ["specific_spots", "Обрані кавʼярні", "Покупки лише в зазначених кавʼярнях"],
     ["streak_days", "Дні поспіль", "Календарна серія"],
     ["repeat_same_day", "Покупки за день", "Кілька окремих чеків в один день"],
     ["referrals", "Запрошені друзі", "Підтверджені реферали"],
-    ["unique_products", "Різні товари", "N різних ID товарів"],
+    ["unique_products", "Різні товари", "N різних позицій з меню Poster"],
     ["drink_size", "Напої обраного розміру", "Розмір / модифікація з Poster"],
   ];
+  const PRODUCT_MECHANICS = new Set([
+    "product_qty", "unique_products", "drink_size", "receipt_count", "min_receipt_sum",
+    "spend_sum", "streak_days", "repeat_same_day", "unique_spots", "specific_spots",
+  ]);
   const FILTERS = [
     ["all", "Усі клієнти"],
     ["registered_from", "Реєстрація від"],
@@ -126,7 +130,7 @@
     if (node.type && MECHANICS.some((m) => m[0] === node.type)) return false;
     return !!(node.op || node.items);
   }
-  function defaultLeaf(type = "receipt_count") {
+  function defaultLeaf(type = "product_qty") {
     const leaf = { type, product_ids: [], category_ids: [], mod_ids: [], spot_ids: [], count_mode: "any_receipts" };
     if (type === "product_qty" || type === "drink_size") leaf.qty = 1;
     else if (type === "min_receipt_sum" || type === "spend_sum") leaf.amount = 100;
@@ -144,9 +148,37 @@
   function leafNumber(leaf) {
     return leaf.qty ?? leaf.count ?? leaf.amount ?? leaf.days ?? 1;
   }
+  function productById(id) {
+    return (state.catalog.products || []).find((x) => String(x.product_id) === String(id)) || null;
+  }
   function productName(id) {
-    const p = (state.catalog.products || []).find((x) => String(x.product_id) === String(id));
-    return p ? p.name : id;
+    const p = productById(id);
+    return p ? (p.name || id) : id;
+  }
+  function productPhoto(id) {
+    const p = productById(id);
+    return p && p.photo_url ? p.photo_url : "";
+  }
+  function catById(id) {
+    return (state.catalog.categories || []).find((x) => String(x.category_id) === String(id)) || null;
+  }
+  function productMeta(p) {
+    const price = p.price != null && p.price !== "" ? `${p.price} грн` : "";
+    return [p.category_name, price, p.hidden ? "прихований" : ""].filter(Boolean).join(" · ");
+  }
+  function normSearch(v) {
+    return String(v || "")
+      .toLowerCase()
+      .replace(/[’'`ʼ]/g, "")
+      .replace(/[ії]/g, "и")
+      .replace(/є/g, "е")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  function photoThumb(src, alt) {
+    return src
+      ? `<img class="prod-photo" src="${esc(src)}" alt="${esc(alt || "")}" loading="lazy" decoding="async">`
+      : `<span class="prod-photo ph" aria-hidden="true">☕</span>`;
   }
   function catName(id) {
     const p = (state.catalog.categories || []).find((x) => String(x.category_id) === String(id));
@@ -184,22 +216,38 @@
     return {
       y: window.scrollY,
       searches: [...document.querySelectorAll("#editor [data-search]")].map((el) => el.value),
+      cats: [...document.querySelectorAll("#editor .product-picker")].map((el) => el.dataset.cat || ""),
+      modes: [...document.querySelectorAll("#editor .product-picker")].map((el) => el.dataset.mode || "all"),
+      lists: [...document.querySelectorAll("#editor .product-list")].map((el) => el.scrollTop || 0),
     };
   }
   function restoreEditorUi(snap) {
     if (!snap) return;
+    document.querySelectorAll("#editor .product-picker").forEach((el, i) => {
+      const cat = (snap.cats || [])[i] || "";
+      const mode = (snap.modes || [])[i] || "all";
+      el.dataset.cat = cat;
+      el.dataset.mode = mode;
+      el.querySelectorAll("[data-cat]").forEach((btn) => btn.classList.toggle("on", (btn.dataset.cat || "") === cat));
+      el.querySelectorAll("[data-mode]").forEach((btn) => btn.classList.toggle("on", (btn.dataset.mode || "") === mode));
+    });
     document.querySelectorAll("#editor [data-search]").forEach((el, i) => {
-      if (snap.searches[i]) {
-        el.value = snap.searches[i];
-        el.dispatchEvent(new Event("input"));
-      }
+      if (snap.searches[i]) el.value = snap.searches[i];
+      el.dispatchEvent(new Event("input"));
+    });
+    document.querySelectorAll("#editor .product-list").forEach((el, i) => {
+      el.scrollTop = (snap.lists || [])[i] || 0;
     });
     window.scrollTo(0, snap.y || 0);
   }
   function chips(kind, values, locked) {
     const labels = { product_ids: productName, category_ids: catName, spot_ids: spotName, mod_ids: (x) => x };
     const fn = labels[kind] || ((x) => x);
-    return `<div class="chips">${(values || []).map((id) => `<button type="button" class="chip on" data-rm="${esc(kind)}" data-id="${esc(id)}" ${locked ? "disabled" : ""}>${esc(fn(id))} ×</button>`).join("") || `<span class="muted">Ще нічого не обрано</span>`}</div>`;
+    const empty = kind === "product_ids" ? "Ще не обрано жодного товару" : "Ще нічого не обрано";
+    return `<div class="chips" data-chips="${esc(kind)}">${(values || []).map((id) => {
+      const photo = kind === "product_ids" ? productPhoto(id) : (kind === "category_ids" ? ((catById(id) || {}).photo_url || "") : "");
+      return `<button type="button" class="chip on chip-media" data-rm="${esc(kind)}" data-id="${esc(id)}" ${locked ? "disabled" : ""}>${photo ? `<img src="${esc(photo)}" alt="">` : ""}<span>${esc(fn(id))}</span> ×</button>`;
+    }).join("") || `<span class="muted">${empty}</span>`}</div>`;
   }
   function catalogButtons(kind, items, selected) {
     const picked = new Set((selected || []).map(String));
@@ -210,27 +258,92 @@
       return `<button type="button" class="${on ? "on" : ""}" data-add="${kind}" data-id="${esc(id)}">${esc(item.label)}${on ? " · додано" : ""}</button>`;
     }).join("");
   }
-  function productItems(query, selected) {
-    const q = String(query || "").toLowerCase();
+  function productItems(query, selected, categoryId, mode) {
+    const q = normSearch(query);
+    const cat = String(categoryId || "");
+    const picked = new Set((selected || []).map(String));
     return (state.catalog.products || [])
-      .filter((p) => !q || `${p.product_id} ${p.name || ""}`.toLowerCase().includes(q))
-      .slice(0, 60)
-      .map((p) => ({ id: p.product_id, label: `${p.product_id} · ${p.name || "Без назви"}` }));
+      .filter((p) => {
+        if (mode === "picked" && !picked.has(String(p.product_id))) return false;
+        if (cat && String(p.category_id || "") !== cat) return false;
+        if (!q) return true;
+        return normSearch(`${p.product_id} ${p.name || ""} ${p.category_name || ""}`).includes(q);
+      })
+      .sort((a, b) => {
+        const as = picked.has(String(a.product_id)) ? 0 : 1;
+        const bs = picked.has(String(b.product_id)) ? 0 : 1;
+        if (as !== bs) return as - bs;
+        return String(a.name || "").localeCompare(String(b.name || ""), "uk");
+      })
+      .map((p) => ({
+        id: p.product_id,
+        label: p.name || "Без назви",
+        meta: productMeta(p),
+        photo: p.photo_url || "",
+      }));
+  }
+  function productRows(kind, items, selected) {
+    const picked = new Set((selected || []).map(String));
+    if (!(state.catalog.products || []).length) return `<span class="muted">Каталог Poster зараз недоступний</span>`;
+    if (!items.length) return `<span class="muted">Нічого не знайдено. Спробуй іншу назву або категорію.</span>`;
+    return items.map((item) => {
+      const on = picked.has(String(item.id));
+      return `<button type="button" class="prod-row ${on ? "on" : ""}" data-add="${kind}" data-id="${esc(item.id)}">
+        <span class="prod-main">${photoThumb(item.photo, item.label)}<span class="prod-copy"><strong>${esc(item.label)}</strong><span>${esc(item.meta || "")}</span></span></span>
+        <span class="prod-act">${on ? "Обрано" : "Додати"}</span>
+      </button>`;
+    }).join("");
+  }
+  function pickedTray(selected) {
+    const ids = selected || [];
+    if (!ids.length) return `<div class="picked-tray empty"><span class="muted">Обери напої зі списку нижче</span></div>`;
+    return `<div class="picked-tray">${ids.map((id) => `<button type="button" class="picked-card" data-rm="product_ids" data-id="${esc(id)}">
+      ${photoThumb(productPhoto(id), productName(id))}
+      <span>${esc(productName(id))}</span>
+    </button>`).join("")}</div>`;
+  }
+  function categoryFilterButtons(active) {
+    const cats = state.catalog.categories || [];
+    return `<div class="cat-filters">
+      <button type="button" class="chip ${active ? "" : "on"}" data-cat="">Усі</button>
+      ${cats.map((c) => `<button type="button" class="chip chip-media ${String(active) === String(c.category_id) ? "on" : ""}" data-cat="${esc(c.category_id)}">${c.photo_url ? `<img src="${esc(c.photo_url)}" alt="">` : ""}${esc(c.name || c.category_id)}</button>`).join("")}
+    </div>`;
   }
   function picker(kind, locked, selected) {
     if (locked) return "";
     if (kind === "product_ids") {
-      const items = productItems("", selected);
-      return `<p class="picker-label">Товари</p>
-        <input data-search="${kind}" placeholder="Пошук товару за назвою або ID">
-        <div class="catalog-scroll catalog catalog-list">${(state.catalog.products || []).length ? catalogButtons(kind, items, selected) : `<span class="muted">Каталог Poster зараз недоступний</span>`}</div>
-        ${field("ID товарів вручну", `<input data-manual="${kind}" placeholder="12, 45">`)}`;
+      const items = productItems("", selected, "");
+      const n = (state.catalog.products || []).length;
+      return `<div class="product-picker" data-picker="product_ids" data-cat="" data-mode="all">
+        <div class="picker-head">
+          <p class="picker-label">Товари з Poster</p>
+          <span class="muted" data-pick-count>${(selected || []).length ? `Обрано ${(selected || []).length}` : `${n} позицій`}</span>
+        </div>
+        ${pickedTray(selected)}
+        <input data-search="product_ids" type="search" placeholder="Пошук: капучино, американо, лате…" autocomplete="off">
+        ${categoryFilterButtons("")}
+        <div class="picker-tools">
+          <button type="button" class="chip ${(selected || []).length ? "" : "on"}" data-mode="all">Усі</button>
+          <button type="button" class="chip" data-mode="picked">Лише обрані</button>
+          <button type="button" class="chip" data-add-cat>Додати всю категорію</button>
+          ${(selected || []).length ? `<button type="button" class="chip" data-clear-products>Очистити</button>` : ""}
+        </div>
+        <div class="catalog-scroll catalog catalog-list product-list">${productRows(kind, items, selected)}</div>
+        <p class="hint">Тапни фото або назву, щоб додати. Enter додає перший збіг. Для «кількості покупок» порожній список означає будь-який чек.</p>
+        <details class="manual-ids"><summary>Додати за ID</summary>${field("ID товарів", `<input data-manual="${kind}" placeholder="12, 45">`)}</details>
+      </div>`;
     }
     if (kind === "category_ids") {
-      const items = (state.catalog.categories || []).map((p) => ({ id: p.category_id, label: p.name || String(p.category_id) }));
+      const items = (state.catalog.categories || []).map((p) => ({ id: p.category_id, label: p.name || String(p.category_id), photo: p.photo_url || "" }));
       return `<p class="picker-label">Категорії</p>
         <input data-search="${kind}" placeholder="Пошук категорії">
-        <div class="catalog-scroll catalog catalog-list">${catalogButtons(kind, items, selected)}</div>`;
+        <div class="catalog-scroll catalog catalog-list">${items.map((item) => {
+          const on = (selected || []).map(String).includes(String(item.id));
+          return `<button type="button" class="prod-row ${on ? "on" : ""}" data-add="${kind}" data-id="${esc(item.id)}">
+            <span class="prod-main">${photoThumb(item.photo, item.label)}<span class="prod-copy"><strong>${esc(item.label)}</strong></span></span>
+            <span class="prod-act">${on ? "Обрано" : "Додати"}</span>
+          </button>`;
+        }).join("") || `<span class="muted">Категорій немає</span>`}</div>`;
     }
     if (kind === "spot_ids") {
       const items = (state.catalog.spots || []).map((p) => ({ id: p.spot_id, label: p.name || String(p.spot_id) }));
@@ -375,19 +488,38 @@
   function mechanicOptions(selected) {
     return MECHANICS.map(([v, l]) => `<option value="${v}" ${v === selected ? "selected" : ""}>${l}</option>`).join("");
   }
+  function mechanicGrid(selected, locked) {
+    return `<div class="mech-grid">${MECHANICS.map(([v, l, h]) =>
+      `<button type="button" class="mech ${v === selected ? "on" : ""}" data-mech="${esc(v)}" ${locked ? "disabled" : ""}>
+        <strong>${esc(l)}</strong><span>${esc(h)}</span>
+      </button>`).join("")}</div>`;
+  }
+  function coffeeProductIds() {
+    return (state.catalog.products || [])
+      .filter((p) => /капуч|америк|латте|лате|еспрес|флет|раф|мокко|какао|кава/.test(normSearch(p.name)))
+      .map((p) => String(p.product_id));
+  }
 
   function renderLeaf(leaf, locked) {
-    const type = leaf.type || "receipt_count";
+    const type = leaf.type || "product_qty";
     const groups = leaf.groups && leaf.groups.length ? leaf.groups : [{ product_ids: [] }, { product_ids: [] }];
-    const showProducts = ["product_qty", "unique_products", "drink_size", "combo"].includes(type);
+    const showProducts = PRODUCT_MECHANICS.has(type);
     const showSpots = ["unique_spots", "specific_spots", "receipt_count", "min_receipt_sum", "spend_sum", "product_qty"].includes(type) || type === "specific_spots";
     const hint = (MECHANICS.find((m) => m[0] === type) || [])[2] || "";
+    const needGoods = ["product_qty", "drink_size"].includes(type) && !(leaf.product_ids || []).length && !(leaf.category_ids || []).length;
     return `<div class="cond-card">
       <div class="cond-head"><strong>${esc((MECHANICS.find((m) => m[0] === type) || [type, type])[1])}</strong>
         ${locked ? "" : `<button type="button" class="secondary" data-del-leaf>Прибрати</button>`}
       </div>
       <p class="hint">${esc(hint)}</p>
-      ${field("Механіка", `<select data-cond="type" ${locked ? "disabled" : ""}>${mechanicOptions(type)}</select>`)}
+      ${locked ? "" : `<div class="recipe-row">
+        <button type="button" class="chip" data-recipe="coffee">Кавові напої</button>
+        <button type="button" class="chip" data-recipe="any">Будь-які покупки</button>
+        <button type="button" class="chip" data-recipe="streak">3 дні поспіль</button>
+      </div>`}
+      <select data-cond="type" class="sr-only" ${locked ? "disabled" : ""}>${mechanicOptions(type)}</select>
+      ${mechanicGrid(type, locked)}
+      ${needGoods ? `<p class="warn">Обери конкретні товари: капучино, американо або цілу категорію.</p>` : ""}
       ${type === "combo" ? "" : field(type === "min_receipt_sum" || type === "spend_sum" ? "Сума, грн" : (type === "streak_days" ? "Днів" : "Ціль"), `<input data-cond="n" type="number" min="1" value="${esc(leafNumber(leaf))}" ${locked ? "disabled" : ""}>`)}
       ${["product_qty", "drink_size"].includes(type) ? field("Одиниці в чеках", `<select data-cond="count_mode" ${locked ? "disabled" : ""}>
         <option value="any_receipts" ${leaf.count_mode !== "same_receipt" ? "selected" : ""}>Можна в різних чеках</option>
@@ -399,6 +531,7 @@
       </select>`) : ""}
       ${showProducts && type !== "combo" ? `${chips("product_ids", leaf.product_ids, locked)}${picker("product_ids", locked, leaf.product_ids)}
         ${chips("category_ids", leaf.category_ids, locked)}${picker("category_ids", locked, leaf.category_ids)}` : ""}
+      ${locked && showProducts && type !== "combo" ? `<p class="hint">Обрані товари: ${esc((leaf.product_ids || []).map(productName).join(", ") || "будь-які")}</p>` : ""}
       ${type === "drink_size" ? `${chips("mod_ids", leaf.mod_ids, locked)}${modPicker(leaf, locked)}
         <p class="hint">Обери розмір із модифікацій Poster або введи ID вручну.</p>` : ""}
       ${type === "combo" ? groups.map((g, i) => `<div class="window-card" data-combo="${i}">
@@ -448,12 +581,15 @@
     else leaf.count = n;
     if (type === "combo") {
       leaf.groups = [...card.querySelectorAll("[data-combo]")].map((g) => ({
-        product_ids: [...g.querySelectorAll('[data-rm="product_ids"]')].map((el) => el.dataset.id),
-        category_ids: [...g.querySelectorAll('[data-rm="category_ids"]')].map((el) => el.dataset.id),
+        product_ids: [...new Set([...g.querySelectorAll('[data-chips="product_ids"] [data-rm="product_ids"]')].map((el) => el.dataset.id))],
+        category_ids: [...new Set([...g.querySelectorAll('[data-chips="category_ids"] [data-rm="category_ids"]')].map((el) => el.dataset.id))],
       }));
     }
     const man = card.querySelector('[data-manual="mod_ids"]');
     if (man && man.value) leaf.mod_ids = [...new Set([...(leaf.mod_ids || []), ...ids(man.value)])];
+    [...card.querySelectorAll(':scope > .product-picker [data-manual="product_ids"]')].forEach((inp) => {
+      if (inp.value) leaf.product_ids = [...new Set([...(leaf.product_ids || []), ...ids(inp.value)])];
+    });
     return leaf;
   }
 
@@ -512,8 +648,10 @@
     if (uids) leaf.user_ids = ids(uids.value).map(Number);
     const spots = [...card.querySelectorAll('[data-rm="spot_ids"]')].map((el) => el.dataset.id);
     if (spots.length) leaf.spot_ids = spots;
-    const pids = [...card.querySelectorAll('[data-rm="product_ids"]')].map((el) => el.dataset.id);
-    if (pids.length) leaf.product_ids = pids;
+    const pids = [...card.querySelectorAll('[data-chips="product_ids"] [data-rm="product_ids"]')].map((el) => el.dataset.id);
+    const man = card.querySelector('[data-manual="product_ids"]');
+    if (man && man.value) pids.push(...ids(man.value));
+    if (pids.length) leaf.product_ids = [...new Set(pids)];
     return leaf;
   }
 
@@ -540,7 +678,8 @@
       return `(${(node.items || []).map(describeTree).filter(Boolean).join(join)})`;
     }
     const name = (MECHANICS.find((m) => m[0] === node.type) || [node.type, node.type])[1];
-    return `${name}: ${leafNumber(node)}`;
+    const goods = [...(node.product_ids || []).map(productName), ...(node.category_ids || []).map(catName)].filter(Boolean);
+    return `${name}: ${leafNumber(node)}${goods.length ? " · " + goods.join(", ") : ""}`;
   }
 
   function renderEditor(opts = {}) {
@@ -575,7 +714,7 @@
         ${field("Правила", `<textarea data-k="rules_text" data-orig="${esc(c.rules_text || "")}">${esc(c.rules_text || "")}</textarea>`, "Текст формується з умов. Редагування тексту не змінює механіку; якщо немає слова «Крафтики», публікацію буде зупинено.")}
       `;
     } else if (state.step === 1) {
-      body = `<p class="hint">Приклад ТЗ: (лате АБО капучино) І десерт І мінімальна сума — через вкладену групу.</p>
+      body = `<p class="hint">Обери конкретні товари з Poster за назвою: капучино, американо, десерт. Пошук і категорії нижче. Для «лате АБО капучино» додай вкладену групу АБО.</p>
         ${renderGroup(treeOf(c), locked, "root")}`;
     } else if (state.step === 2) {
       const r = c.reward || {};
@@ -698,6 +837,13 @@
         <p class="muted">${esc(c.short_description || "")}</p>
         <p>${esc(c.rules_text || "")}</p>
         <p>Умови: ${esc(describeTree(treeOf(c)))}</p>
+        ${(() => {
+          const goods = [];
+          const walk = (n) => { if (!n) return; (n.product_ids || []).forEach((id) => goods.push(id)); (n.items || []).forEach(walk); (n.groups || []).forEach(walk); };
+          walk(treeOf(c));
+          const uniq = [...new Set(goods.map(String))];
+          return uniq.length ? `<div class="preview-goods">${uniq.map((id) => `<span class="picked-card static">${photoThumb(productPhoto(id), productName(id))}<span>${esc(productName(id))}</span></span>`).join("")}</div>` : "";
+        })()}
       </div>
       <p class="muted">Внутрішня примітка клієнту не показується.</p>
       ${(save.errors || []).length ? `<p class="warn">${save.errors.map(esc).join("<br>")}</p>` : `<p class="ok">Перевірка пройдена або ще не запускалась — збережи квест.</p>`}
@@ -978,25 +1124,157 @@
     });
   }
 
+  function selectedIds(card, kind) {
+    if (!card) return [];
+    const chips = [...card.querySelectorAll(`[data-chips="${kind}"] [data-rm="${kind}"]`)].map((el) => el.dataset.id);
+    if (chips.length) return [...new Set(chips)];
+    return [...new Set([...card.querySelectorAll(`[data-rm="${kind}"]`)].map((el) => el.dataset.id))];
+  }
+  function hostIds(card) {
+    if (!card) return { product_ids: [], category_ids: [], spot_ids: [], mod_ids: [] };
+    if (card.classList.contains("filter-card")) {
+      const idx = [...document.querySelectorAll(".filter-card")].indexOf(card);
+      const leaf = (((cfg().audience || {}).filters || {}).items || [])[idx] || {};
+      return {
+        product_ids: leaf.product_ids || [],
+        category_ids: leaf.category_ids || [],
+        spot_ids: leaf.spot_ids || (leaf.value ? [leaf.value] : []),
+        mod_ids: leaf.mod_ids || [],
+      };
+    }
+    const treeItems = [];
+    const walk = (n) => { if (isGroup(n)) (n.items || []).forEach(walk); else treeItems.push(n); };
+    walk(treeOf(cfg()));
+    const leaf = treeItems[leafIndex(card)] || {};
+    if (card.dataset && card.dataset.combo != null) {
+      const group = (leaf.groups || [])[Number(card.dataset.combo)] || {};
+      return {
+        product_ids: group.product_ids || [],
+        category_ids: group.category_ids || [],
+        spot_ids: [],
+        mod_ids: [],
+      };
+    }
+    return {
+      product_ids: leaf.product_ids || [],
+      category_ids: leaf.category_ids || [],
+      spot_ids: leaf.spot_ids || [],
+      mod_ids: leaf.mod_ids || [],
+    };
+  }
+  function refreshProductPicker(picker) {
+    if (!picker) return;
+    const card = picker.closest("[data-combo]") || picker.closest(".cond-card") || picker.closest(".filter-card");
+    const selected = hostIds(card).product_ids;
+    const search = picker.querySelector('[data-search="product_ids"]');
+    const box = picker.querySelector(".product-list");
+    const tray = picker.querySelector(".picked-tray");
+    const count = picker.querySelector("[data-pick-count]");
+    const top = box ? box.scrollTop : 0;
+    if (tray) tray.outerHTML = pickedTray(selected);
+    if (count) count.textContent = selected.length ? `Обрано ${selected.length}` : `${(state.catalog.products || []).length} позицій`;
+    if (box) {
+      box.innerHTML = productRows("product_ids", productItems(search ? search.value : "", selected, picker.dataset.cat || "", picker.dataset.mode || "all"), selected);
+      box.scrollTop = top;
+    }
+    const tools = picker.querySelector(".picker-tools");
+    if (tools) {
+      const mode = picker.dataset.mode || "all";
+      tools.querySelectorAll("[data-mode]").forEach((btn) => btn.classList.toggle("on", (btn.dataset.mode || "") === mode));
+    }
+    bindAddButtons();
+  }
+  function syncCatalogUi(card) {
+    if (!card) return;
+    const vals = hostIds(card);
+    ["product_ids", "category_ids", "spot_ids", "mod_ids"].forEach((kind) => {
+      const el = card.querySelector(`:scope > [data-chips="${kind}"]`);
+      if (el) el.outerHTML = chips(kind, vals[kind], false);
+    });
+    card.querySelectorAll(".product-picker").forEach((picker) => refreshProductPicker(picker));
+    const catBox = card.querySelector('[data-search="category_ids"]');
+    if (catBox) catBox.dispatchEvent(new Event("input"));
+    const need = card.querySelector(".warn");
+    const type = (card.querySelector('[data-cond="type"]') || {}).value;
+    if (need && ["product_qty", "drink_size"].includes(type)) {
+      need.classList.toggle("hidden", !!(vals.product_ids.length || vals.category_ids.length));
+    }
+    bindAddButtons();
+  }
   function bindCatalogSearch() {
     document.querySelectorAll("[data-search]").forEach((inp) => {
       inp.oninput = () => {
-        const q = inp.value.toLowerCase();
+        const q = normSearch(inp.value);
         const kind = inp.dataset.search;
+        if (kind === "product_ids") {
+          refreshProductPicker(inp.closest(".product-picker"));
+          return;
+        }
         let box = inp.nextElementSibling;
         while (box && !box.classList.contains("catalog")) box = box.nextElementSibling;
         if (!box) return;
-        const card = inp.closest("[data-combo]") || inp.closest(".cond-card") || inp.closest(".filter-card");
-        const selected = card ? [...card.querySelectorAll(`:scope > .chips [data-rm="${kind}"], [data-rm="${kind}"]`)].map((el) => el.dataset.id) : [];
-        if (kind === "product_ids") {
-          box.innerHTML = catalogButtons(kind, productItems(q, selected), selected);
-        } else if (kind === "category_ids") {
-          const items = (state.catalog.categories || [])
-            .filter((p) => !q || `${p.category_id} ${p.name || ""}`.toLowerCase().includes(q))
-            .map((p) => ({ id: p.category_id, label: p.name || String(p.category_id) }));
-          box.innerHTML = catalogButtons(kind, items, selected);
+        if (kind === "category_ids") {
+          const card = inp.closest("[data-combo]") || inp.closest(".cond-card") || inp.closest(".filter-card");
+          const selected = hostIds(card).category_ids;
+          box.innerHTML = (state.catalog.categories || [])
+            .filter((p) => !q || normSearch(`${p.category_id} ${p.name || ""}`).includes(q))
+            .map((item) => {
+              const on = selected.map(String).includes(String(item.category_id));
+              return `<button type="button" class="prod-row ${on ? "on" : ""}" data-add="category_ids" data-id="${esc(item.category_id)}">
+                <span class="prod-main">${photoThumb(item.photo_url, item.name)}<span class="prod-copy"><strong>${esc(item.name || item.category_id)}</strong></span></span>
+                <span class="prod-act">${on ? "Обрано" : "Додати"}</span>
+              </button>`;
+            }).join("") || `<span class="muted">Нічого не знайдено</span>`;
         }
         bindAddButtons();
+      };
+      inp.onkeydown = (e) => {
+        if (e.key !== "Enter" || inp.dataset.search !== "product_ids") return;
+        e.preventDefault();
+        const first = inp.closest(".product-picker")?.querySelector(".prod-row:not(.on)");
+        if (first) first.click();
+      };
+    });
+    document.querySelectorAll(".product-picker [data-cat]").forEach((btn) => {
+      btn.onclick = () => {
+        const picker = btn.closest(".product-picker");
+        if (!picker) return;
+        picker.dataset.cat = btn.dataset.cat || "";
+        picker.querySelectorAll("[data-cat]").forEach((el) => el.classList.toggle("on", el === btn));
+        refreshProductPicker(picker);
+      };
+    });
+    document.querySelectorAll(".product-picker [data-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        const picker = btn.closest(".product-picker");
+        if (!picker) return;
+        picker.dataset.mode = btn.dataset.mode || "all";
+        refreshProductPicker(picker);
+      };
+    });
+    document.querySelectorAll("[data-add-cat]").forEach((btn) => {
+      btn.onclick = () => {
+        const picker = btn.closest(".product-picker");
+        const card = btn.closest("[data-combo]") || btn.closest(".cond-card") || btn.closest(".filter-card");
+        const cat = picker && picker.dataset.cat;
+        if (!card) return;
+        if (!cat) { toast("Спочатку обери категорію", "warn"); return; }
+        collect();
+        (state.catalog.products || [])
+          .filter((p) => String(p.category_id || "") === String(cat))
+          .forEach((p) => applyAdd(card, "product_ids", p.product_id, true));
+        markDirty();
+        syncCatalogUi(card.closest(".cond-card") && card.dataset.combo != null ? card : card);
+      };
+    });
+    document.querySelectorAll("[data-clear-products]").forEach((btn) => {
+      btn.onclick = () => {
+        const card = btn.closest("[data-combo]") || btn.closest(".cond-card") || btn.closest(".filter-card");
+        if (!card) return;
+        collect();
+        hostIds(card).product_ids.forEach((id) => applyRemove(card, "product_ids", id));
+        markDirty();
+        syncCatalogUi(card);
       };
     });
   }
@@ -1009,7 +1287,9 @@
       if (b.classList.contains("on")) applyRemove(card, b.dataset.add, b.dataset.id);
       else applyAdd(card, b.dataset.add, b.dataset.id);
       markDirty();
-      renderEditor({ keepUi: true });
+      const type = ((card.closest(".cond-card") || card).querySelector('[data-cond="type"]') || {}).value;
+      if (b.dataset.add === "mod_ids" || type === "drink_size") renderEditor({ keepUi: true });
+      else syncCatalogUi(card);
     });
     document.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => {
       collect();
@@ -1017,16 +1297,18 @@
       if (!card) return;
       applyRemove(card, b.dataset.rm, b.dataset.id);
       markDirty();
-      renderEditor({ keepUi: true });
+      const type = ((card.closest(".cond-card") || card).querySelector('[data-cond="type"]') || {}).value;
+      if (b.dataset.rm === "mod_ids" || type === "drink_size") renderEditor({ keepUi: true });
+      else syncCatalogUi(card);
     });
     document.querySelectorAll("[data-manual]").forEach((inp) => {
       inp.onchange = () => {
         collect();
-        const card = inp.closest("[data-combo]") || inp.closest(".cond-card");
+        const card = inp.closest("[data-combo]") || inp.closest(".cond-card") || inp.closest(".filter-card");
         if (!card) return;
         ids(inp.value).forEach((id) => applyAdd(card, inp.dataset.manual, id, true));
         markDirty();
-        renderEditor({ keepUi: true });
+        syncCatalogUi(card);
       };
     });
   }
@@ -1114,6 +1396,44 @@
       renderEditor();
     });
     ed.querySelectorAll('[data-cond="type"]').forEach((el) => { el.onchange = () => { collect(); const card = el.closest(".cond-card"); resetLeafType(card, el.value); renderEditor(); }; });
+    ed.querySelectorAll("[data-mech]").forEach((b) => b.onclick = () => {
+      const card = b.closest(".cond-card");
+      const sel = card && card.querySelector('[data-cond="type"]');
+      if (!sel || sel.disabled) return;
+      sel.value = b.dataset.mech;
+      sel.dispatchEvent(new Event("change"));
+    });
+    ed.querySelectorAll("[data-recipe]").forEach((b) => b.onclick = () => {
+      const card = b.closest(".cond-card");
+      if (!card) return;
+      collect();
+      const recipe = b.dataset.recipe;
+      if (recipe === "any") {
+        resetLeafType(card, "receipt_count");
+        const treeItems = [];
+        const walk = (n) => { if (isGroup(n)) (n.items || []).forEach(walk); else treeItems.push(n); };
+        walk(treeOf(cfg()));
+        const leaf = treeItems[leafIndex(card)];
+        if (leaf) { leaf.count = 3; leaf.product_ids = []; leaf.category_ids = []; }
+      } else if (recipe === "streak") {
+        resetLeafType(card, "streak_days");
+      } else {
+        resetLeafType(card, "product_qty");
+        const idsFound = coffeeProductIds();
+        const treeItems = [];
+        const walk = (n) => { if (isGroup(n)) (n.items || []).forEach(walk); else treeItems.push(n); };
+        walk(treeOf(cfg()));
+        const leaf = treeItems[leafIndex(card)];
+        if (leaf) {
+          leaf.qty = 1;
+          leaf.product_ids = idsFound;
+        }
+        if (!idsFound.length) toast("У меню не знайшов кавові назви — обери вручну", "warn");
+      }
+      cfg().conditions = treeOf(cfg());
+      markDirty();
+      renderEditor({ keepUi: true });
+    });
     ed.querySelectorAll("[data-add-combo]").forEach((b) => b.onclick = () => {
       collect();
       const treeItems = [];
@@ -1395,7 +1715,7 @@
   }
 
   document.getElementById("btn-new").onclick = async () => {
-    const q = await api("/admin/quests", { method: "POST", body: JSON.stringify({ config: { title: "Новий квест", short_description: "Опис" } }) });
+    const q = await api("/admin/quests", { method: "POST", body: JSON.stringify({ config: { title: "Новий квест", short_description: "Купи обрані позиції з меню і отримай Крафтики", conditions: { op: "and", items: [defaultLeaf("product_qty")] } } }) });
     await boot();
     state.focusTitle = true;
     openQuest(q.id);

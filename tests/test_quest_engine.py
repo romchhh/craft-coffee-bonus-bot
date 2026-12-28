@@ -334,7 +334,11 @@ class QuestEngineTests(unittest.TestCase):
         from database_functions import admin_db
 
         admin_db.get_all_admin_ids = lambda: [admin_id, owner_id]
-        q = create_quest(admin_id, {"title": "Ролі", "short_description": "Опис"})
+        q = create_quest(admin_id, {
+            "title": "Ролі",
+            "short_description": "Опис",
+            "conditions": {"op": "and", "items": [{"type": "receipt_count", "count": 1}]},
+        })
         with self.assertRaises(PermissionError):
             publish_quest(admin_id, int(q["id"]))
         res = publish_quest(owner_id, int(q["id"]))
@@ -476,6 +480,52 @@ class QuestEngineTests(unittest.TestCase):
         payload = client_payload(202)
         hist_ids = {int(x["id"]) for x in payload.get("history") or []}
         self.assertIn(int(q["id"]), hist_ids)
+
+    def test_receipt_count_counts_only_selected_products(self):
+        self._publish({
+            "conditions": {"op": "and", "items": [{"type": "receipt_count", "count": 1, "product_ids": ["10"]}]},
+            "reward": {"type": "fixed", "amount": 7},
+        })
+        other = self._receipt("latte-1", products=[{"product_id": "99", "category_id": "2", "count": 1, "sum_uah": 70}])
+        self._run(other)
+        self.assertEqual(self.paid, [])
+        hit = self._receipt("cap-1", products=[{"product_id": "10", "category_id": "2", "count": 1, "sum_uah": 80}])
+        self._run(hit)
+        self.assertEqual(len(self.paid), 1)
+        self.assertEqual(self.paid[0]["amount"], 7)
+
+    def test_product_qty_requires_named_items(self):
+        from services.quest_admin import validate_config
+
+        errors = validate_config({
+            "title": "Кава",
+            "short_description": "Опис",
+            "conditions": {"op": "and", "items": [{"type": "product_qty", "qty": 1, "product_ids": []}]},
+            "reward": {"type": "fixed", "amount": 5},
+        })
+        self.assertTrue(any("товар" in e.lower() for e in errors))
+        ok = validate_config({
+            "title": "Кава",
+            "short_description": "Опис",
+            "conditions": {"op": "and", "items": [{"type": "product_qty", "qty": 1, "product_ids": ["10"]}]},
+            "reward": {"type": "fixed", "amount": 5},
+        })
+        self.assertFalse(any("товар" in e.lower() for e in ok))
+
+    def test_client_card_shows_target_products(self):
+        from database_functions.client_db import get_user
+        from services.quest_client import client_quest_card
+
+        q = self._publish({
+            "title": "Капучино",
+            "conditions": {"op": "and", "items": [{"type": "product_qty", "qty": 1, "product_ids": ["10"]}]},
+            "reward": {"type": "fixed", "amount": 5},
+        })
+        card = client_quest_card(q, get_user(101), detail=True)
+        self.assertIsNotNone(card)
+        self.assertTrue(any(str(t.get("id")) == "10" for t in (card.get("targets") or [])))
+        labels = " ".join(str(p.get("label") or "") for p in (card.get("progress") or []))
+        self.assertTrue(labels)
 
 
 if __name__ == "__main__":

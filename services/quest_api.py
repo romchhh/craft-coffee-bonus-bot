@@ -286,33 +286,14 @@ async def api_admin_stats(request: web.Request) -> web.Response:
 
 async def api_admin_catalog(request: web.Request) -> web.Response:
     from webapp_server import _auth_user
-    from services import poster
 
     _admin(request, _auth_user)
     try:
-        products = poster.get_products() or []
-        categories = poster.get_categories() or []
-        spots = poster.get_spots() or []
+        from services.quest_catalog import admin_catalog_payload
+
+        return web.json_response(admin_catalog_payload())
     except Exception as exc:
         return web.json_response({"error": str(exc), "products": [], "categories": [], "spots": []})
-    return web.json_response(
-        {
-            "products": [
-                {
-                    "product_id": p.get("product_id"),
-                    "name": p.get("product_name"),
-                    "category_id": p.get("menu_category_id") or p.get("category_id"),
-                    "modifications": p.get("modifications") or p.get("group_modifications") or [],
-                }
-                for p in products
-            ],
-            "categories": [
-                {"category_id": c.get("category_id"), "name": c.get("category_name") or c.get("name")}
-                for c in categories
-            ],
-            "spots": [{"spot_id": s.get("spot_id"), "name": s.get("spot_name")} for s in spots],
-        }
-    )
 
 
 def register_quest_routes(app: web.Application) -> None:

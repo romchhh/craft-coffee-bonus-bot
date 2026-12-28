@@ -650,6 +650,21 @@
     }
     render();
     content.scrollTop = 0;
+    if (tab === "quests") refreshQuestProgress();
+  }
+
+  async function refreshQuestProgress() {
+    if (!state.me) return;
+    const active = document.activeElement;
+    if (active && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
+    try {
+      const me = await api("/me");
+      state.me = me;
+      if (state.questOpen) {
+        try { state.questOpen = await api(`/quests/${state.questOpen.id}`); } catch (_) {}
+      }
+      if (state.tab === "quests" || state.tab === "card") render();
+    } catch (_) {}
   }
 
   function paintBarcode(code) {
@@ -958,12 +973,20 @@
     const activate = q.needs_activation
       ? `<div class="quest-actions"><button type="button" class="btn-quest" data-quest-activate="${escapeHtml(String(q.id))}">Активувати</button></div>`
       : "";
+    const targets = (q.targets || []).slice(0, opts.compact ? 4 : 8);
+    const goods = targets.length
+      ? `<div class="quest-goods">${targets.map((t) => `<div class="quest-good">
+          ${t.photo_url ? `<img src="${escapeHtml(t.photo_url)}" alt="" loading="lazy" decoding="async">` : `<span class="quest-good-ph">☕</span>`}
+          <span>${escapeHtml(t.name || "")}</span>
+        </div>`).join("")}</div>`
+      : "";
     return `<div class="quest-card ${opts.done || doneNow ? "done" : ""}" data-quest-open="${escapeHtml(String(q.id))}">
       ${q.image_path ? `<img class="quest-card-img" src="${escapeHtml(q.image_path)}" alt="">` : ""}
       <div class="quest-reward">${escapeHtml(q.emoji || "☕")} ${escapeHtml(q.reward_label || "")}</div>
       <h3>${escapeHtml(q.title || "Квест")}</h3>
       ${doneNow ? `<span class="quest-status">${icon("check")} Виконано</span>` : ""}
       <p class="muted">${escapeHtml(q.short_description || "")}</p>
+      ${goods}
       ${opts.compact ? "" : `<p>${escapeHtml(q.rules_text || "")}</p>`}
       ${pctParts}
       ${inactive ? `<p class="muted">Зараз неактивний.${next}</p>` : ""}
@@ -978,8 +1001,9 @@
   function renderQuestDetail(q) {
     const history = (q.history || []).map((h) => `<div class="quest-history-row">
       <span>${escapeHtml(h.closed_at || "—")}</span>
-      <span>${escapeHtml(h.spot_id ? `Кавʼярня ${h.spot_id}` : "Чек")}</span>
+      <span>${escapeHtml(h.spot_name || (h.spot_id ? `Кавʼярня ${h.spot_id}` : "Чек"))}</span>
       <span>${escapeHtml(h.payed_sum_uah != null ? `${h.payed_sum_uah} грн` : "")}</span>
+      ${(h.products || []).length ? `<span class="quest-history-goods">${escapeHtml((h.products || []).join(", "))}</span>` : ""}
     </div>`).join("") || `<p class="muted">Зарахованих покупок ще немає.</p>`;
     return `<button type="button" class="legal-home-link" data-quest-back>← До списку квестів</button>
       ${renderConstructorCard(q)}
@@ -1071,7 +1095,10 @@
     if (state.questOpen) {
       return html + renderQuestDetail(state.questOpen);
     }
-    html += `<div class="quest-tabs">
+    html += `<div class="quest-toolbar">
+      <button type="button" class="btn-quest secondary" id="quest-refresh-btn">${icon("refresh-cw")} Оновити прогрес</button>
+    </div>
+    <div class="quest-tabs">
       <button type="button" class="quest-tab ${state.questTab === "quest" || !state.questTab ? "on" : ""}" data-quest-tab="quest">Квести</button>
       <button type="button" class="quest-tab ${state.questTab === "promo" ? "on" : ""}" data-quest-tab="promo">Акції</button>
       <button type="button" class="quest-tab ${state.questTab === "personal" ? "on" : ""}" data-quest-tab="personal">Персональні</button>
@@ -1600,6 +1627,13 @@
         render();
       });
     });
+    const questRefresh = document.getElementById("quest-refresh-btn");
+    if (questRefresh) {
+      questRefresh.addEventListener("click", async () => {
+        questRefresh.disabled = true;
+        await refreshQuestProgress();
+      });
+    }
     content.querySelectorAll("[data-quest-activate]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -1947,7 +1981,9 @@
       if (!state.me) {
         resetInitDataCache();
         loadAll();
+        return;
       }
+      refreshQuestProgress();
     });
   }
   boot();

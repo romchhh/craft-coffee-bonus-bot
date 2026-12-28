@@ -45,6 +45,14 @@ def _ids(raw) -> set[str]:
     return {str(x) for x in raw if str(x).strip()}
 
 
+def _has_item_filter(cond: dict) -> bool:
+    return bool(
+        _ids(cond.get("product_ids"))
+        or _ids(cond.get("category_ids"))
+        or _ids(cond.get("mod_ids") or cond.get("modification_ids"))
+    )
+
+
 def _match_product(line: dict, cond: dict) -> bool:
     pids = _ids(cond.get("product_ids"))
     cids = _ids(cond.get("category_ids"))
@@ -86,6 +94,22 @@ def _qty_matching(receipt: dict, cond: dict, cfg: dict) -> float:
     return total
 
 
+def _sum_matching(receipt: dict, cond: dict, cfg: dict) -> float:
+    total = 0.0
+    for line in receipt.get("products") or []:
+        if not _allow_line(line, cfg):
+            continue
+        if _match_product(line, cond):
+            total += float(line.get("sum_uah") or 0)
+    return total
+
+
+def _receipt_matches_items(receipt: dict, cond: dict, cfg: dict) -> bool:
+    if not _has_item_filter(cond):
+        return True
+    return _qty_matching(receipt, cond, cfg) > 0
+
+
 def empty_progress() -> dict:
     return {
         "qty": 0.0,
@@ -123,6 +147,10 @@ def apply_receipt_to_progress(
     day = closed[:10]
     typ = str(cond.get("type") or "")
 
+    if typ != "referrals" and not _receipt_matches_items(receipt, cond, cfg):
+        p["last_receipt_at"] = closed or p.get("last_receipt_at")
+        return p
+
     if tid and tid not in p["receipts"]:
         p["receipts"].append(tid)
     if day:
@@ -145,7 +173,8 @@ def apply_receipt_to_progress(
     elif typ == "receipt_count":
         p["qty"] = float(len(p["receipts"]))
     elif typ == "spend_sum":
-        p["spend"] = float(p.get("spend") or 0) + _sum_for(receipt, cond.get("sum_mode") or cfg.get("sum_mode"))
+        add = _sum_matching(receipt, cond, cfg) if _has_item_filter(cond) else _sum_for(receipt, cond.get("sum_mode") or cfg.get("sum_mode"))
+        p["spend"] = float(p.get("spend") or 0) + add
         p["qty"] = p["spend"]
     elif typ == "unique_spots":
         p["qty"] = float(len(p["spots"]))
@@ -254,6 +283,8 @@ def leaf_done(progress: dict, cond: dict, receipt: dict | None, cfg: dict) -> bo
     typ = str(cond.get("type") or "")
     target = leaf_target(cond)
     if typ == "min_receipt_sum":
+        if receipt and not _receipt_matches_items(receipt, cond, cfg):
+            return False
         if not receipt:
             return float((progress or {}).get("qty") or 0) + 1e-9 >= target
         return _sum_for(receipt, cond.get("sum_mode") or cfg.get("sum_mode")) + 1e-9 >= target
@@ -269,9 +300,11 @@ def leaf_done(progress: dict, cond: dict, receipt: dict | None, cfg: dict) -> bo
 def receipt_qualifies_leaf(receipt: dict, cond: dict, cfg: dict) -> bool:
     """Whether this receipt contributes anything to the leaf (for min gap / hours already checked)."""
     typ = str(cond.get("type") or "")
+    if typ != "referrals" and not _receipt_matches_items(receipt, cond, cfg):
+        return False
     if typ in {"product_qty", "drink_size", "unique_products"}:
         return _qty_matching(receipt, cond, cfg) > 0 or (
-            typ == "unique_products" and bool(receipt.get("products"))
+            typ == "unique_products" and bool(receipt.get("products")) and not _has_item_filter(cond)
         )
     if typ == "combo":
         return _combo_ok(receipt, cond, cfg)
