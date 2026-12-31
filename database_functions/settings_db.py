@@ -21,6 +21,12 @@ from database_functions.db import get_connection
 conn = get_connection()
 cursor = conn.cursor()
 
+DEFAULT_GIFT_MESSAGE = (
+    "🎁 +{amount} Крафтиків від Крафт Кава.\n"
+    "Дякуємо, що з нами ☕"
+)
+
+
 REWARD_SETTING_KEYS = (
     "welcome_bonus_uah",
     "birthday_bonus_uah",
@@ -50,6 +56,7 @@ def _defaults() -> dict[str, str]:
         "ach_days_30_reward_uah": str(ACH_DAYS_30_REWARD_UAH),
         "quest_window_days": str(QUEST_WINDOW_DAYS),
         "support_username": SUPPORT_USERNAME,
+        "gift_message": DEFAULT_GIFT_MESSAGE,
     }
 
 
@@ -228,6 +235,31 @@ def normalize_support_username(raw: str) -> str:
     if not all(c.isalnum() or c == "_" for c in u):
         raise ValueError("username chars")
     return u
+
+
+def get_gift_message() -> str:
+    raw = (get_setting("gift_message", DEFAULT_GIFT_MESSAGE) or "").strip()
+    return raw or DEFAULT_GIFT_MESSAGE
+
+
+def set_gift_message(text: str) -> str:
+    clean = (text or "").strip()
+    if not clean:
+        raise ValueError("empty")
+    if len(clean) > 900:
+        raise ValueError("too_long")
+    set_setting("gift_message", clean)
+    return clean
+
+
+def render_gift_message(amount: float, name: str | None = None, template: str | None = None) -> str:
+    import html
+
+    src = (template if template is not None else get_gift_message()) or DEFAULT_GIFT_MESSAGE
+    amount_s = f"{float(amount):g}"
+    who = html.escape((name or "").strip()) or "друже"
+    safe = html.escape(src)
+    return safe.replace("{amount}", html.escape(amount_s)).replace("{name}", who)
 
 
 def get_support_username() -> str:

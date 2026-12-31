@@ -3,12 +3,19 @@ from datetime import datetime
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from database_functions.admin_db import get_all_users_data, get_all_links_data, get_statistics_summary
+from database_functions.admin_db import (
+    get_all_users_data,
+    get_all_links_data,
+    get_statistics_summary,
+    get_users_in_range,
+)
 from database_functions.loyalty_stats_db import (
     fetch_local_bonus_balances,
     fetch_poster_bonus_balances,
+    get_loyalty_period_stats,
     get_loyalty_statistics_summary,
 )
+from utils.stats_period import bounds, period_from_token
 from utils.kyiv_time import format_date_ua, format_dt_ua, now_kyiv
 import pandas as pd
 
@@ -442,13 +449,19 @@ def _uah(amount: float) -> str:
     return f"{amount:,.2f}".replace(",", " ").replace(".", ",")
 
 
-def format_statistics_message(*, refresh_poster: bool = False) -> str:
+def format_statistics_message(*, refresh_poster: bool = False, period_token: str = "all") -> str:
     """Build admin stats. Uses local DB only by default (fast).
 
     refresh_poster=True — slow live sweep of every Poster card (use rarely).
+    period_token: all | today | yest | d7 | d30 | day:YYYYMMDD | rng:YYYYMMDD:YYYYMMDD
     """
+    period = period_from_token(period_token)
+    start, end = bounds(period)
     stats = get_statistics_summary()
     loyalty = get_loyalty_statistics_summary()
+    period_loyalty = get_loyalty_period_stats(start, end)
+    new_users = get_users_in_range("join_date", start, end) if start else stats["total_users"]
+    active_users = get_users_in_range("last_activity", start, end) if start else get_users_in_range("last_activity", None, None)
     if refresh_poster:
         bal = fetch_poster_bonus_balances(force=True)
         bal_line = (
@@ -508,7 +521,38 @@ def format_statistics_message(*, refresh_poster: bool = False) -> str:
     blocked_n = count_bonuses_blocked()
     updated = now_kyiv().strftime("%d.%m.%Y %H:%M")
 
+    new_label = "Користувачів у боті" if period["kind"] == "all" else "Нові в боті"
+    cards_label = "Карток лояльності" if period["kind"] == "all" else "Нові картки"
+    period_block = f"""<b>📅 ПЕРІОД: {period['label']}</b>
+• Чеків: <b>{period_loyalty['purchases']}</b> на <b>{_uah(period_loyalty['payed_uah'])} грн</b>
+• Покупців: <b>{period_loyalty['buyers']}</b>
+• Повертаються (≥2 покупки): <b>{period_loyalty['returning']}</b> — <b>{period_loyalty['return_rate_percent']:.1f}%</b>
+• Кешбек нараховано: <b>{_uah(period_loyalty['cashback_uah'])} грн</b>
+• Списано в чеках: <b>{_uah(period_loyalty['bonus_spent_uah'])} грн</b>
+• Вітальні: <b>{period_loyalty['welcome_count']}</b> на <b>{_uah(period_loyalty['welcome_sum_uah'])} грн</b>
+• Подарунки адміна: <b>{period_loyalty['gift_count']}</b> на <b>{_uah(period_loyalty['gift_sum_uah'])} грн</b>
+• {new_label}: <b>{new_users}</b>
+• {cards_label}: <b>{period_loyalty['new_cards']}</b>
+• Активні: <b>{active_users}</b>
+<i>Чеки за датою закриття в Poster. День — з 00:00 за Києвом.</i>"""
+
+    extra_windows = ""
+    if period["kind"] == "all":
+        extra_windows = f"""
+<b>🛒 ШВИДКІ ВІКНА (з 00:00 Києва)</b>
+• Сьогодні: <b>{loyalty['purchases_today']}</b> чеків, <b>{loyalty['buyers_today']}</b> клієнтів, <b>{_uah(loyalty['payed_today_uah'])} грн</b>
+• За 7 днів: <b>{loyalty['purchases_week']}</b> чеків, <b>{loyalty['buyers_week']}</b> клієнтів, <b>{_uah(loyalty['payed_week_uah'])} грн</b>
+• За 30 днів: <b>{loyalty['purchases_month']}</b> чеків, <b>{loyalty['buyers_month']}</b> клієнтів, <b>{_uah(loyalty['payed_month_uah'])} грн</b>
+
+<b>📈 НОВІ / АКТИВНІ</b>
+• У боті сьогодні / тиждень / місяць: <b>{stats['new_today']}</b> / <b>{stats['new_week']}</b> / <b>{stats['new_month']}</b>
+• Картки сьогодні: <b>{loyalty.get('new_registered_today', 0)}</b>
+• Активні сьогодні / тиждень / місяць: <b>{stats['active_today']}</b> / <b>{stats['active_week']}</b> / <b>{stats['active_month']}</b>
+"""
+
     message = f"""<b>📊 ДЕТАЛЬНА СТАТИСТИКА БОТА</b>
+
+{period_block}
 
 <b>👥 ЗАГАЛЬНА ІНФОРМАЦІЯ</b>
 • Всього користувачів: <b>{stats['total_users']}</b>
@@ -526,22 +570,7 @@ def format_statistics_message(*, refresh_poster: bool = False) -> str:
 • Списано в чеках: <b>{_uah(loyalty['bonus_spent_uah'])} грн</b>
 • Вітальні: <b>{loyalty['welcome_count']}</b> видач (~<b>{_uah(loyalty['welcome_total_est_uah'])} грн</b> за поточним тарифом)
 {bal_line}
-
-<b>🛒 ПОКУПКИ (клієнти бота, з 00:00 Києва)</b>
-• Сьогодні: <b>{loyalty['purchases_today']}</b> чеків, <b>{loyalty['buyers_today']}</b> клієнтів, <b>{_uah(loyalty['payed_today_uah'])} грн</b>
-• За 7 днів: <b>{loyalty['purchases_week']}</b> чеків, <b>{loyalty['buyers_week']}</b> клієнтів, <b>{_uah(loyalty['payed_week_uah'])} грн</b>
-• За 30 днів: <b>{loyalty['purchases_month']}</b> чеків, <b>{loyalty['buyers_month']}</b> клієнтів, <b>{_uah(loyalty['payed_month_uah'])} грн</b>
-<i>Чеки за датою закриття в Poster (не коли бот їх підхопив).</i>
-
-<b>📈 НОВІ (з 00:00 Києва)</b>
-• У боті (/start) сьогодні: <b>{stats['new_today']}</b>
-• Картки лояльності сьогодні: <b>{loyalty.get('new_registered_today', 0)}</b>
-• У боті за тиждень / місяць: <b>{stats['new_week']}</b> / <b>{stats['new_month']}</b>
-
-<b>⚡️ АКТИВНІ (з 00:00 Києва)</b>
-• За сьогодні: <b>{stats['active_today']}</b>
-• За тиждень: <b>{stats['active_week']}</b>
-• За місяць: <b>{stats['active_month']}</b>
+{extra_windows}
 
 <b>🌍 СТАТИСТИКА ПО МОВАХ</b>
 {languages_text}
@@ -554,7 +583,7 @@ def format_statistics_message(*, refresh_poster: bool = False) -> str:
 <b>🏆 ТОП-5 ПОСИЛАНЬ:</b>
 {top_links_text}
 
-<i>📅 Оновлено: {updated} (Київ) · періоди — календарний день</i>"""
+<i>📅 Оновлено: {updated} (Київ) · кнопки нижче: день, період або весь час</i>"""
 
     return message
 

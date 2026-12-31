@@ -452,6 +452,7 @@ def get_loyalty_settings_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✏️ Вітальний бонус", callback_data="loyalty_edit:welcome_bonus_uah")],
+            [InlineKeyboardButton(text="✏️ Текст привітання при подарунку", callback_data="loyalty_edit_gift_text")],
             [InlineKeyboardButton(text="✏️ Бонус за ДН (профіль)", callback_data="loyalty_edit:birthday_bonus_uah")],
             [InlineKeyboardButton(text="✏️ Щорічний подарунок ДН", callback_data="loyalty_edit:annual_birthday_bonus_uah")],
             [InlineKeyboardButton(text="✏️ Реферал (за друга)", callback_data="loyalty_edit:referral_bonus_uah")],
@@ -498,15 +499,71 @@ def get_referral_review_keyboard(items: list[dict]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def get_export_database_keyboard() -> InlineKeyboardMarkup:
+def get_export_database_keyboard(period_token: str = "all") -> InlineKeyboardMarkup:
+    token = period_token or "all"
     inline_kb_list = [
+        [
+            InlineKeyboardButton(text="Сьогодні", callback_data="st:p:today"),
+            InlineKeyboardButton(text="Вчора", callback_data="st:p:yest"),
+        ],
+        [
+            InlineKeyboardButton(text="7 днів", callback_data="st:p:d7"),
+            InlineKeyboardButton(text="30 днів", callback_data="st:p:d30"),
+            InlineKeyboardButton(text="Весь час", callback_data="st:p:all"),
+        ],
+        [
+            InlineKeyboardButton(text="📅 Один день", callback_data="st:cal:day"),
+            InlineKeyboardButton(text="📆 Період", callback_data="st:cal:rng"),
+        ],
         [InlineKeyboardButton(text="🔍 Вигрузити Excel", callback_data="export_database")],
         [InlineKeyboardButton(text="♻️ Оновити баланси з Poster", callback_data="stats_refresh_poster")],
         [InlineKeyboardButton(text="⚠️ Аномалії лояльності", callback_data="clients_anomalies")],
         [InlineKeyboardButton(text="💾 Бекап БД зараз", callback_data="backup_db_now")],
         [InlineKeyboardButton(text="👤 До клієнтів", callback_data="clients_hub")],
     ]
+    _ = token
     return InlineKeyboardMarkup(inline_keyboard=inline_kb_list)
+
+
+def get_stats_calendar_keyboard(
+    *,
+    month: str,
+    mode: str = "day",
+    range_start: str | None = None,
+) -> InlineKeyboardMarkup:
+    from utils.stats_period import MONTHS_UK, WEEKDAYS_UK, month_days, parse_month, shift_month, ymd
+
+    first = parse_month(month)
+    prev_m = shift_month(first, -1).strftime("%Y%m")
+    next_m = shift_month(first, 1).strftime("%Y%m")
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(text="◀️", callback_data=f"st:m:{prev_m}:{mode}" + (f":{range_start}" if range_start else "")),
+            InlineKeyboardButton(text=f"{MONTHS_UK[first.month]} {first.year}", callback_data="st:noop"),
+            InlineKeyboardButton(text="▶️", callback_data=f"st:m:{next_m}:{mode}" + (f":{range_start}" if range_start else "")),
+        ],
+        [InlineKeyboardButton(text=d, callback_data="st:noop") for d in WEEKDAYS_UK],
+    ]
+    if mode == "end" and range_start:
+        pick_prefix = f"st:e:{range_start}:"
+    elif mode == "rng":
+        pick_prefix = "st:s:"
+    else:
+        pick_prefix = "st:d:"
+    for week in month_days(first.year, first.month):
+        line: list[InlineKeyboardButton] = []
+        for day in week:
+            if not day:
+                line.append(InlineKeyboardButton(text="·", callback_data="st:noop"))
+                continue
+            stamp = ymd(first.replace(day=day))
+            mark = "•" if range_start and stamp == range_start else str(day)
+            line.append(InlineKeyboardButton(text=mark, callback_data=f"{pick_prefix}{stamp}"))
+        rows.append(line)
+    hint = "Обери день" if mode == "day" else ("Обери початок періоду" if mode == "rng" else "Обери кінець періоду")
+    rows.append([InlineKeyboardButton(text=hint, callback_data="st:noop")])
+    rows.append([InlineKeyboardButton(text="◀️ До статистики", callback_data="st:p:all")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # BROADCAST KEYBOARD

@@ -43,6 +43,19 @@ def get_all_links_data():
     return links_data, links_columns
 
 
+def get_users_in_range(field: str, start: str | None, end: str | None) -> int:
+    if field not in {"join_date", "last_activity", "registered_at"}:
+        raise ValueError("bad field")
+    if not start or not end:
+        cursor.execute(f"SELECT COUNT(*) FROM users WHERE {field} IS NOT NULL AND {field} != ''")
+        return int(cursor.fetchone()[0] or 0)
+    cursor.execute(
+        f"SELECT COUNT(*) FROM users WHERE {field} >= ? AND {field} < ?",
+        (start, end),
+    )
+    return int(cursor.fetchone()[0] or 0)
+
+
 def get_new_users_count(days: int):
     """Bot /start joins since start of Kyiv calendar day (today - (days-1)).
 

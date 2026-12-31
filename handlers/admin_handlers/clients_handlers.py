@@ -6,6 +6,7 @@ import logging
 
 from aiogram import F, Router, types
 from aiogram.fsm.context import FSMContext
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from keyboards.admin_keyboards import (
     get_client_card_keyboard,
@@ -1712,6 +1713,102 @@ async def client_gift_amount(message: types.Message, state: FSMContext):
         await message.answer("Сума має бути від 0.01 до 5000.")
         return
 
+    from database_functions.settings_db import get_gift_message, render_gift_message
+
+    name = user.get("display_name") or user.get("user_first_name") or ""
+    preview = render_gift_message(amount, name)
+    await state.set_state(ClientAdmin.gift_text)
+    await state.update_data(gift_user_id=uid, gift_amount=amount, gift_text=get_gift_message())
+    await message.answer(
+        "Клієнт отримає таке привітання:\n\n"
+        f"{preview}\n\n"
+        "Можна надіслати як є, змінити текст лише для цього подарунка "
+        "або зберегти новий текст за замовчуванням у «🎁 Лояльність».",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="✅ Надіслати з цим текстом", callback_data="client_gift_send")],
+                [InlineKeyboardButton(text="✏️ Змінити текст зараз", callback_data="client_gift_edit_text")],
+                [InlineKeyboardButton(text="Скасувати", callback_data="client_gift_cancel")],
+            ]
+        ),
+    )
+
+
+@router.callback_query(IsAdmin(), F.data == "client_gift_cancel")
+async def client_gift_cancel(callback: types.CallbackQuery, state: FSMContext):
+    await state.set_state(None)
+    await callback.answer("Скасовано")
+    await callback.message.answer("Подарунок скасовано.")
+
+
+@router.callback_query(IsAdmin(), F.data == "client_gift_edit_text")
+async def client_gift_edit_text(callback: types.CallbackQuery, state: FSMContext):
+    await state.set_state(ClientAdmin.gift_text)
+    await callback.message.answer(
+        "Надішли текст привітання для цього клієнта.\n"
+        "Можна використати <code>{amount}</code> і <code>{name}</code>.\n"
+        "Або «Скасувати».",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(IsAdmin(), ClientAdmin.gift_text, F.text, ~F.text.in_(ADMIN_MENU_TEXTS))
+async def client_gift_custom_text(message: types.Message, state: FSMContext):
+    from database_functions.settings_db import render_gift_message
+    from database_functions.client_db import get_user
+
+    raw = (message.text or "").strip()
+    if raw.lower() in {"скасувати", "cancel", "/cancel"}:
+        await state.set_state(None)
+        await message.answer("Скасовано.")
+        return
+    if not raw or len(raw) > 900:
+        await message.answer("Текст має бути від 1 до 900 символів.")
+        return
+    data = await state.get_data()
+    uid = int(data.get("gift_user_id") or 0)
+    amount = float(data.get("gift_amount") or 0)
+    user = get_user(uid) or {}
+    name = user.get("display_name") or user.get("user_first_name") or ""
+    await state.update_data(gift_text=raw)
+    await message.answer(
+        "Клієнт отримає:\n\n"
+        f"{render_gift_message(amount, name, raw)}\n\n"
+        "Надіслати?",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="✅ Надіслати", callback_data="client_gift_send")],
+                [InlineKeyboardButton(text="Скасувати", callback_data="client_gift_cancel")],
+            ]
+        ),
+    )
+
+
+@router.callback_query(IsAdmin(), F.data == "client_gift_send")
+async def client_gift_send(callback: types.CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await _finish_client_gift(callback.message, state, actor_id=int(callback.from_user.id))
+
+
+async def _finish_client_gift(message: types.Message, state: FSMContext, *, actor_id: int):
+    from database_functions.client_db import get_user
+    from database_functions.settings_db import render_gift_message
+    from services import poster
+
+    data = await state.get_data()
+    browse = data.get("clients_browse")
+    uid = int(data.get("gift_user_id") or 0)
+    amount = float(data.get("gift_amount") or 0)
+    gift_text = data.get("gift_text")
+    user = get_user(uid)
+    if not user or not user.get("poster_client_id") or amount <= 0:
+        await state.set_state(None)
+        await message.answer("Клієнта не знайдено.", reply_markup=get_clients_hub_keyboard())
+        return
+
     cid = int(user["poster_client_id"])
     wait = await message.answer("⏳ Нараховую в Poster…")
 
@@ -1728,7 +1825,7 @@ async def client_gift_amount(message: types.Message, state: FSMContext):
             user_id=int(uid),
             poster_client_id=cid,
             title=ldb.REASON_TITLES_UK[ldb.REASON_ADMIN_GIFT],
-            admin_user_id=int(message.from_user.id),
+            admin_user_id=int(actor_id),
             create_lot=True,
         )
         if result.get("status") != "ok":
@@ -1791,8 +1888,7 @@ async def client_gift_amount(message: types.Message, state: FSMContext):
 
         await bot.send_message(
             uid,
-            f"🎁 <b>+{_uah(amount)} Крафтиків</b> від Крафт Кава.\n"
-            "Дякуємо, що з нами ☕",
+            render_gift_message(amount, name, gift_text),
             parse_mode="HTML",
         )
     except Exception as exc:

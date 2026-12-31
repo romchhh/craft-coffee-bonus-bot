@@ -29,6 +29,128 @@ def _tx_when_expr() -> str:
     return "COALESCE(NULLIF(date_close, ''), processed_at)"
 
 
+def _when_clause(start: str | None, end: str | None) -> tuple[str, tuple]:
+    if not start or not end:
+        return "", ()
+    return f" AND {_tx_when_expr()} >= ? AND {_tx_when_expr()} < ?", (start, end)
+
+
+def get_loyalty_period_stats(start: str | None, end: str | None) -> dict:
+    """Purchase / cashback / welcome metrics for [start, end). None = all time."""
+    extra, params = _when_clause(start, end)
+    row = cursor.execute(
+        f"""
+        SELECT
+            COUNT(*) AS purchases,
+            COALESCE(SUM(payed_sum_uah), 0),
+            COALESCE(SUM(bonus_uah), 0),
+            COALESCE(SUM(bonus_spent_uah), 0),
+            COUNT(DISTINCT telegram_user_id)
+        FROM processed_transactions
+        WHERE {_bot_tx_filter()}
+        {extra}
+        """,
+        params,
+    ).fetchone()
+    purchases = int(row[0] or 0)
+    payed = float(row[1] or 0)
+    cashback = float(row[2] or 0)
+    spent = float(row[3] or 0)
+    buyers = int(row[4] or 0)
+    returning = cursor.execute(
+        f"""
+        SELECT COUNT(*) FROM (
+            SELECT telegram_user_id
+            FROM processed_transactions
+            WHERE {_bot_tx_filter()}
+            {extra}
+            GROUP BY telegram_user_id
+            HAVING COUNT(*) >= 2
+        )
+        """,
+        params,
+    ).fetchone()[0]
+    return_rate = (returning / buyers * 100) if buyers > 0 else 0.0
+
+    welcome_count = 0
+    welcome_sum = 0.0
+    gift_count = 0
+    gift_sum = 0.0
+    try:
+        led_extra = ""
+        led_params: tuple = ()
+        if start and end:
+            led_extra = " AND COALESCE(posted_at, created_at) >= ? AND COALESCE(posted_at, created_at) < ?"
+            led_params = (start, end)
+        w = cursor.execute(
+            f"""
+            SELECT COUNT(*), COALESCE(SUM(amount_uah), 0)
+            FROM bonus_ledger
+            WHERE reason = 'welcome' AND status = 'posted'
+            {led_extra}
+            """,
+            led_params,
+        ).fetchone()
+        welcome_count = int(w[0] or 0)
+        welcome_sum = float(w[1] or 0)
+        g = cursor.execute(
+            f"""
+            SELECT COUNT(*), COALESCE(SUM(amount_uah), 0)
+            FROM bonus_ledger
+            WHERE reason = 'admin_gift' AND status = 'posted'
+            {led_extra}
+            """,
+            led_params,
+        ).fetchone()
+        gift_count = int(g[0] or 0)
+        gift_sum = float(g[1] or 0)
+    except Exception as exc:
+        log.debug("period ledger stats: %s", exc)
+        if not start:
+            welcome_count = int(
+                cursor.execute("SELECT COUNT(*) FROM users WHERE welcome_bonus_given = 1").fetchone()[0] or 0
+            )
+            welcome_sum = welcome_count * get_welcome_bonus_uah()
+
+    new_cards = 0
+    if start and end:
+        new_cards = int(
+            cursor.execute(
+                """
+                SELECT COUNT(*) FROM users
+                WHERE registered = 1
+                  AND poster_client_id IS NOT NULL
+                  AND COALESCE(registered_at, join_date) >= ?
+                  AND COALESCE(registered_at, join_date) < ?
+                """,
+                (start, end),
+            ).fetchone()[0]
+            or 0
+        )
+    else:
+        new_cards = int(
+            cursor.execute(
+                "SELECT COUNT(*) FROM users WHERE registered = 1 AND poster_client_id IS NOT NULL"
+            ).fetchone()[0]
+            or 0
+        )
+
+    return {
+        "purchases": purchases,
+        "payed_uah": payed,
+        "cashback_uah": cashback,
+        "bonus_spent_uah": spent,
+        "buyers": buyers,
+        "returning": int(returning or 0),
+        "return_rate_percent": return_rate,
+        "welcome_count": welcome_count,
+        "welcome_sum_uah": welcome_sum,
+        "gift_count": gift_count,
+        "gift_sum_uah": gift_sum,
+        "new_cards": new_cards,
+    }
+
+
 def get_loyalty_statistics_summary(*, force: bool = False) -> dict:
     global _summary_cache
     now = time.monotonic()

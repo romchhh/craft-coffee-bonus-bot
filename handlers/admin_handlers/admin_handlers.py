@@ -9,9 +9,11 @@ from aiogram.types import FSInputFile
 from database_functions.settings_db import (
     REWARD_SETTING_KEYS,
     get_cashback_percent,
+    get_gift_message,
     get_support_username,
     rewards_snapshot,
     set_cashback_percent,
+    set_gift_message,
     set_reward_uah,
     set_support_username,
     set_welcome_bonus_uah,
@@ -21,6 +23,7 @@ from keyboards.admin_keyboards import (
     get_export_database_keyboard,
     get_loyalty_settings_keyboard,
     get_referral_review_keyboard,
+    get_stats_calendar_keyboard,
 )
 from keyboards.client_keyboards import get_start_keyboard
 from main import bot
@@ -46,11 +49,21 @@ _REWARD_LABELS = {
 }
 
 
+def _esc_gift(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
 def _loyalty_text() -> str:
     s = rewards_snapshot()
     return (
         "🎁 <b>Налаштування лояльності</b>\n\n"
         f"☕ Вітальний бонус: <b>{s['welcome_bonus_uah']:g}</b>\n"
+        f"✉️ Текст подарунка:\n<code>{_esc_gift(get_gift_message())}</code>\n"
         f"🎂 За дату народження: <b>{s['birthday_bonus_uah']:g}</b>\n"
         f"🎁 Щорічно на ДН: <b>{s['annual_birthday_bonus_uah']:g}</b>\n"
         f"👥 Реферал: <b>{s['referral_bonus_uah']:g}</b>\n"
@@ -88,20 +101,122 @@ async def my_parcel(message: types.Message, state: FSMContext):
     await message.answer("Меню картки 👇", reply_markup=keyboard)
 
 
+async def _stats_text(period_token: str = "all") -> str:
+    return await asyncio.to_thread(format_statistics_message, period_token=period_token)
+
+
 @router.message(IsAdmin(), F.text.in_(["Статистика"]))
 async def statistic_handler(message: types.Message, state: FSMContext):
     await state.clear()
+    await state.update_data(stats_period="all")
     # Local DB only — never blocks on live Poster N× API.
-    response_message = await asyncio.to_thread(format_statistics_message)
+    response_message = await _stats_text("all")
     await message.answer(
         response_message,
         parse_mode="HTML",
-        reply_markup=get_export_database_keyboard(),
+        reply_markup=get_export_database_keyboard("all"),
     )
 
 
+@router.callback_query(IsAdmin(), F.data == "st:noop")
+async def stats_noop(callback: types.CallbackQuery):
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("st:p:"))
+async def stats_period(callback: types.CallbackQuery, state: FSMContext):
+    token = (callback.data or "").split(":", 2)[-1] or "all"
+    await state.update_data(stats_period=token)
+    text = await _stats_text(token)
+    try:
+        await callback.message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=get_export_database_keyboard(token),
+        )
+    except Exception:
+        await callback.message.answer(
+            text,
+            parse_mode="HTML",
+            reply_markup=get_export_database_keyboard(token),
+        )
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.in_({"st:cal:day", "st:cal:rng"}))
+async def stats_open_calendar(callback: types.CallbackQuery):
+    from utils.stats_period import month_key, today_kyiv
+
+    mode = "day" if (callback.data or "").endswith(":day") else "rng"
+    await callback.message.edit_reply_markup(
+        reply_markup=get_stats_calendar_keyboard(month=month_key(today_kyiv()), mode=mode)
+    )
+    await callback.answer("Обери дату" if mode == "day" else "Обери початок періоду")
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("st:m:"))
+async def stats_calendar_month(callback: types.CallbackQuery):
+    parts = (callback.data or "").split(":")
+    month = parts[2] if len(parts) > 2 else ""
+    mode = parts[3] if len(parts) > 3 else "day"
+    range_start = parts[4] if len(parts) > 4 else None
+    await callback.message.edit_reply_markup(
+        reply_markup=get_stats_calendar_keyboard(month=month, mode=mode, range_start=range_start)
+    )
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("st:d:"))
+async def stats_pick_day(callback: types.CallbackQuery, state: FSMContext):
+    day = (callback.data or "").split(":")[-1]
+    token = f"day:{day}"
+    await state.update_data(stats_period=token)
+    text = await _stats_text(token)
+    try:
+        await callback.message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=get_export_database_keyboard(token),
+        )
+    except Exception:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=get_export_database_keyboard(token))
+    await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("st:s:"))
+async def stats_pick_range_start(callback: types.CallbackQuery):
+    from utils.stats_period import parse_ymd
+
+    start = (callback.data or "").split(":")[-1]
+    day = parse_ymd(start)
+    month = day.strftime("%Y%m") if day else ""
+    await callback.message.edit_reply_markup(
+        reply_markup=get_stats_calendar_keyboard(month=month, mode="end", range_start=start)
+    )
+    await callback.answer("Тепер обери кінець періоду")
+
+
+@router.callback_query(IsAdmin(), F.data.startswith("st:e:"))
+async def stats_pick_range_end(callback: types.CallbackQuery, state: FSMContext):
+    parts = (callback.data or "").split(":")
+    start = parts[2] if len(parts) > 2 else ""
+    end = parts[3] if len(parts) > 3 else start
+    token = f"rng:{start}:{end}"
+    await state.update_data(stats_period=token)
+    text = await _stats_text(token)
+    try:
+        await callback.message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=get_export_database_keyboard(token),
+        )
+    except Exception:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=get_export_database_keyboard(token))
+    await callback.answer()
+
+
 @router.callback_query(IsAdmin(), F.data == "stats_refresh_poster")
-async def stats_refresh_poster(callback: types.CallbackQuery):
+async def stats_refresh_poster(callback: types.CallbackQuery, state: FSMContext):
     from services.balance_sync import run_full_sync
 
     await callback.answer("Запущено у фоні")
@@ -115,12 +230,14 @@ async def stats_refresh_poster(callback: types.CallbackQuery):
         if report.get("status") != "ok":
             return
         try:
-            text = await asyncio.to_thread(format_statistics_message)
+            data = await state.get_data()
+            token = str(data.get("stats_period") or "all")
+            text = await _stats_text(token)
             await bot.send_message(
                 chat_id,
                 text,
                 parse_mode="HTML",
-                reply_markup=get_export_database_keyboard(),
+                reply_markup=get_export_database_keyboard(token),
             )
         except Exception as exc:
             await bot.send_message(chat_id, f"⚠️ Статистику після синку не зібрав: {exc}")
@@ -166,6 +283,42 @@ async def loyalty_edit_reward(callback: types.CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await callback.answer()
+
+
+@router.callback_query(IsAdmin(), F.data == "loyalty_edit_gift_text")
+async def loyalty_edit_gift_text(callback: types.CallbackQuery, state: FSMContext):
+    await state.set_state(LoyaltySettings.gift_message)
+    current = get_gift_message()
+    await callback.message.answer(
+        "Надішли новий текст привітання, який клієнт отримає після подарунка Крафтиків.\n\n"
+        f"Зараз:\n<code>{_esc_gift(current)}</code>\n\n"
+        "Можна використати <code>{amount}</code> і <code>{name}</code>.\n"
+        "Або напиши «Скасувати».",
+        parse_mode="HTML",
+    )
+    await callback.answer()
+
+
+@router.message(IsAdmin(), LoyaltySettings.gift_message, F.text, ~F.text.in_(ADMIN_MENU_TEXTS))
+async def loyalty_save_gift_text(message: types.Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if raw.lower() in {"скасувати", "cancel", "/cancel"}:
+        await state.clear()
+        await message.answer("Скасовано.", reply_markup=admin_keyboard())
+        await message.answer(_loyalty_text(), parse_mode="HTML", reply_markup=get_loyalty_settings_keyboard())
+        return
+    try:
+        saved = set_gift_message(raw)
+    except ValueError:
+        await message.answer("Текст порожній або довший за 900 символів.")
+        return
+    await state.clear()
+    await message.answer(
+        f"✅ Текст подарунка збережено:\n\n{_esc_gift(saved)}",
+        parse_mode="HTML",
+        reply_markup=admin_keyboard(),
+    )
+    await message.answer(_loyalty_text(), parse_mode="HTML", reply_markup=get_loyalty_settings_keyboard())
 
 
 @router.callback_query(IsAdmin(), F.data == "loyalty_edit_cashback")

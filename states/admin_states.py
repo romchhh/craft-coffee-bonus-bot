@@ -28,6 +28,7 @@ class LoyaltySettings(StatesGroup):
     cashback_percent = State()
     edit_reward = State()
     support_username = State()
+    gift_message = State()
 
 
 class PromoMenu(StatesGroup):
@@ -55,6 +56,7 @@ class SpotsAdmin(StatesGroup):
 class ClientAdmin(StatesGroup):
     search = State()
     gift_amount = State()
+    gift_text = State()
     cashback_percent = State()
     filter_product = State()
     edit_first_name = State()
